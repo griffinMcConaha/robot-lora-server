@@ -20,6 +20,7 @@ const args = new Set(process.argv.slice(2));
 const includeAuto = args.has('--include-auto');
 const includeEstop = args.has('--include-estop');
 
+/** Plain HTTP request to the base station; resolves {ok, status, body, error} and never rejects. */
 function request(method, path, body = null) {
   return new Promise((resolve) => {
     const url = new URL(`${BASE_STATION_URL}${path}`);
@@ -59,6 +60,7 @@ function request(method, path, body = null) {
   });
 }
 
+/** GET /status from the base station and parse its JSON. */
 async function getStatus() {
   const result = await request('GET', '/status');
   if (!result.ok) return result;
@@ -69,14 +71,17 @@ async function getStatus() {
   }
 }
 
+/** GET /last_lora (the last frame the base station received over LoRa). */
 async function getLastLoRa() {
   return request('GET', '/last_lora');
 }
 
+/** Print a section heading. */
 function printSection(title) {
   process.stdout.write(`\n== ${title} ==\n`);
 }
 
+/** Print PASS/FAIL for one check. */
 function printResult(name, result) {
   const label = result.ok ? 'PASS' : 'FAIL';
   process.stdout.write(`${label} ${name}`);
@@ -84,6 +89,12 @@ function printResult(name, result) {
   process.stdout.write('\n');
 }
 
+/**
+ * Run the transport checks against a live base station: reachability, a small
+ * waypoint upload through lora_bridge (WPCLEAR, WPB batches, WPLOAD), and PAUSE (and
+ * optionally AUTO) ACKs. Unless LORA_ACK_REQUIRED=1, a missing ACK is a soft timeout
+ * in lora_bridge and still counts as PASS here.
+ */
 async function run() {
   const checks = [];
 

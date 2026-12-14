@@ -13,6 +13,7 @@ const { execSync } = require('node:child_process');
 const BASE_URL = process.env.RELEASE_GATE_BASE_URL || process.env.BASE_URL || '';
 const APP_API_KEY = process.env.RELEASE_GATE_APP_API_KEY || process.env.APP_API_KEY || '';
 
+/** Run a shell command, streaming its output; throws if it fails, which fails the gate. */
 function runCommand(commandLine) {
   try {
     execSync(commandLine, {
@@ -25,6 +26,7 @@ function runCommand(commandLine) {
   }
 }
 
+/** fetch() a URL and parse JSON if possible; returns {response, body}. */
 async function fetchJson(url, headers = {}) {
   const response = await fetch(url, { headers });
   let body = null;
@@ -36,6 +38,7 @@ async function fetchJson(url, headers = {}) {
   return { response, body };
 }
 
+/** Check a deployed server's /api/health and /api/metrics (sends the app key if set). */
 async function runEndpointChecks() {
   // Reuse the same app-facing checks operators rely on after deploy.
   const headers = APP_API_KEY ? { 'x-api-key': APP_API_KEY } : {};
@@ -62,6 +65,7 @@ async function runEndpointChecks() {
   });
 }
 
+/** Syntax-check the main modules, run the HIL test file (npm run test:hil), then the live endpoint checks when RELEASE_GATE_BASE_URL is set. */
 async function main() {
   console.log('Running release gate checks...');
 

@@ -129,6 +129,7 @@ const DEMO_PLAYBACK_SETTLE_MS = Number(process.env.DEMO_PLAYBACK_SETTLE_MS ?? 12
 const DEMO_PLAYBACK_MIN_SEGMENT_M = Number(process.env.DEMO_PLAYBACK_MIN_SEGMENT_M ?? 0.20);
 const DEMO_PLAYBACK_MIN_TURN_DEG = Number(process.env.DEMO_PLAYBACK_MIN_TURN_DEG ?? 10);
 
+/** Split a comma-separated env value into trimmed, non-empty tokens. */
 function parseKeyList(value) {
   if (typeof value !== 'string') return [];
   return value
@@ -137,6 +138,11 @@ function parseKeyList(value) {
     .filter(Boolean);
 }
 
+// API key auth is switched off: the key sets start empty, APP_API_KEY(S) and
+// BOARD_API_KEY(S) are not read, and API_AUTH_ENABLED is false, so
+// requireApp / requireBoard / requireAppOrBoard let every request through.
+// To turn it on, fill these sets with parseKeyList(process.env.APP_API_KEYS)
+// etc. and derive API_AUTH_ENABLED from whether any key is configured.
 const APP_API_KEYS = new Set();
 const BOARD_API_KEYS = new Set();
 const API_AUTH_ENABLED = false;
@@ -283,12 +289,14 @@ const DRIVE_COMMANDS = new Set([
   CMD.DRIVE,
 ]);
 
+/** True when a path exists but every waypoint has 0% salt and 0% brine (mission start refuses this). */
 function pathHasZeroDispersion(points = state.lastPath) {
   return Array.isArray(points)
     && points.length > 0
     && points.every((point) => Number(point?.salt ?? 0) <= 0 && Number(point?.brine ?? 0) <= 0);
 }
 
+/** Public view of the scheduled-mission state, including dueInMs until the run. */
 function getAutomationSnapshot(now = Date.now()) {
   const scheduledRunAt = Number(state.automation?.scheduledRunAt ?? 0) || 0;
   return {
@@ -304,6 +312,7 @@ function getAutomationSnapshot(now = Date.now()) {
   };
 }
 
+/** Cancel any scheduled mission run, recording why. Returns the new snapshot. */
 function clearAutomationSchedule(reason = 'cleared', error = null) {
   state.automation = {
     ...state.automation,
@@ -316,6 +325,7 @@ function clearAutomationSchedule(reason = 'cleared', error = null) {
   return getAutomationSnapshot();
 }
 
+/** Schedule a mission start at atMs (checked by maybeRunScheduledMission). Returns the new snapshot. */
 function armAutomationSchedule({ atMs, label, notify = true }) {
   state.automation = {
     ...state.automation,
@@ -330,6 +340,7 @@ function armAutomationSchedule({ atMs, label, notify = true }) {
   return getAutomationSnapshot();
 }
 
+/** If value is a string that looks like a JSON object or array, parse it; otherwise return it unchanged. */
 function parseMaybeJson(value) {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
@@ -342,6 +353,7 @@ function parseMaybeJson(value) {
   }
 }
 
+/** Return the first argument that converts to a finite number, or null. */
 function coerceFiniteNumber(...values) {
   for (const value of values) {
     if (value == null) continue;
@@ -354,6 +366,7 @@ function coerceFiniteNumber(...values) {
   return null;
 }
 
+/** Return the first argument that reads as a boolean (true/false, 1/0, yes/no, fix/nofix and similar), or null. */
 function coerceBooleanLike(...values) {
   for (const value of values) {
     if (typeof value === 'boolean') return value;
@@ -367,6 +380,11 @@ function coerceBooleanLike(...values) {
   return null;
 }
 
+/**
+ * Map a raw command string to a CMD value: strips a CMD: prefix and anything
+ * after a comma, applies CMD_ALIASES, and treats "D:<drive>,<turn>[,S:<seq>]" as DRIVE.
+ * Unknown tokens are returned upper-cased as-is; null for empty input.
+ */
 function normalizeCommand(raw) {
   if (typeof raw !== 'string') return null;
   // Strip optional CMD: prefix (STM32 LoRa protocol uses CMD:AUTO, CMD:MANUAL, etc.)
@@ -386,6 +404,7 @@ function normalizeCommand(raw) {
   return aliases[token] ?? token;
 }
 
+/** One-letter radio form of a drive or mode command (F/B/L/R/S/A/M/P/E/X); other commands pass through unchanged. */
 function compactWireCommandForCmd(cmd) {
   switch (cmd) {
     case CMD.FORWARD: return 'F';
@@ -402,6 +421,10 @@ function compactWireCommandForCmd(cmd) {
   }
 }
 
+/**
+ * Clamp a joystick payload ({drive|throttle, turn|steer, seq}) to -100..100 and
+ * build the "D:<drive>,<turn>[,S:<seq>]" wire command. Returns null for a non-object.
+ */
 function coerceManualDrivePayload(payload) {
   if (!payload || typeof payload !== 'object') {
     return null;
@@ -414,6 +437,10 @@ function coerceManualDrivePayload(payload) {
   return { drive, turn, seq, wireCommand };
 }
 
+/**
+ * Keep only the newest joystick sample from the WebSocket; older unsent samples
+ * are dropped so the radio never falls behind. Returns false for a bad payload.
+ */
 function queueWsManualDrive(payload) {
   const normalized = coerceManualDrivePayload(payload);
   if (!normalized) {
@@ -424,6 +451,7 @@ function queueWsManualDrive(payload) {
   return true;
 }
 
+/** Send the newest queued joystick sample as a DRIVE command (no ACK wait). One send at a time. */
 async function flushQueuedWsManualDrive() {
   if (manualDriveWsDispatchInFlight || !latestWsManualDrive) {
     return;
@@ -445,10 +473,12 @@ async function flushQueuedWsManualDrive() {
   }
 }
 
+/** Current mission state from mission.js (IDLE when there is no mission). */
 function currentMissionState() {
   return mission.publicMission()?.state ?? MISSION_STATE.IDLE;
 }
 
+/** True for WPCLEAR, WP:, WPB: and WPLOAD: commands. */
 function isWaypointCommand(cmd) {
   return cmd === LORA_WIRE.WP_CLEAR ||
     cmd.startsWith(`${LORA_WIRE.WP_ADD}:`) ||
@@ -456,14 +486,17 @@ function isWaypointCommand(cmd) {
     cmd.startsWith(`${LORA_WIRE.WP_LOAD}:`);
 }
 
+/** Covered percentage from a coverage stats object (accepts either field name). */
 function getCoveragePct(stats) {
   return Number(stats?.coveredPct ?? stats?.coveragePercent ?? 0);
 }
 
+/** Clamp value to [min, max]. */
 function clampNumber(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
+/** Deep copy through JSON; returns fallback for null/undefined or values that can't be serialised. */
 function cloneJsonSafe(value, fallback) {
   if (value == null) return fallback;
   try {
@@ -473,6 +506,10 @@ function cloneJsonSafe(value, fallback) {
   }
 }
 
+/**
+ * Normalise a point that may use lat/lon or latitude/longitude into
+ * {lat, lon, heading, source, capturedAt}. Returns fallback if lat/lon aren't numbers.
+ */
 function normalizeLatLonPoint(point, fallback = null) {
   if (!point || typeof point !== 'object') return fallback;
 
@@ -491,6 +528,7 @@ function normalizeLatLonPoint(point, fallback = null) {
   };
 }
 
+/** True if two points are within tolerance degrees in both lat and lon (1e-6 deg is about 0.1 m). */
 function pointsRoughlyEqual(a, b, tolerance = 1e-6) {
   const pointA = normalizeLatLonPoint(a, null);
   const pointB = normalizeLatLonPoint(b, null);
@@ -500,6 +538,7 @@ function pointsRoughlyEqual(a, b, tolerance = 1e-6) {
     && Math.abs(pointA.lon - pointB.lon) <= tolerance;
 }
 
+/** Home point for return-to-home paths: preferred, else saved home, else robot position, else base station. */
 function resolveHomePoint(preferred = null) {
   return normalizeLatLonPoint(preferred, null)
     ?? normalizeLatLonPoint(state.homePoint, null)
@@ -507,6 +546,7 @@ function resolveHomePoint(preferred = null) {
     ?? normalizeLatLonPoint(state.baseStation, null);
 }
 
+/** Join path segments into one list, dropping a point that repeats the previous one. */
 function mergePlannedSegments(...segments) {
   const merged = [];
   for (const segment of segments) {
@@ -521,6 +561,10 @@ function mergePlannedSegments(...segments) {
   return merged;
 }
 
+/**
+ * Repeat the path for multiple passes (clamped to 1..5). Each extra pass starts
+ * again from the first waypoint, so the robot travels from the end back to the start.
+ */
 function expandPathWithPasses(points, passes = 1) {
   const normalizedPasses = Number.isFinite(Number(passes)) ? Math.max(1, Math.min(5, Math.floor(Number(passes)))) : 1;
   if (!Array.isArray(points) || points.length === 0 || normalizedPasses <= 1) {
@@ -534,6 +578,7 @@ function expandPathWithPasses(points, passes = 1) {
   return expanded;
 }
 
+/** Compact copy of the coverage grid for runtime_state.json: only inside cells that were touched. */
 function serializeCoverageRuntime(map) {
   if (!map) return null;
 
@@ -560,6 +605,7 @@ function serializeCoverageRuntime(map) {
   };
 }
 
+/** Re-apply saved covered/hits/lastSeen values onto a freshly built coverage grid. */
 function applyCoverageRuntime(map, snapshot) {
   if (!map || !snapshot || !Array.isArray(snapshot.cells)) return;
   for (const saved of snapshot.cells) {
@@ -574,6 +620,11 @@ function applyCoverageRuntime(map, snapshot) {
   }
 }
 
+/**
+ * Everything needed to resume after a restart: area, coverage, robot, trail
+ * (last RUNTIME_STATE_TRAIL_LIMIT points), path, command history, safety, demo,
+ * automation, operator notes, bridge and mission state.
+ */
 function buildRuntimeSnapshot(reason = 'unspecified') {
   return {
     version: 1,
@@ -608,6 +659,7 @@ function buildRuntimeSnapshot(reason = 'unspecified') {
   };
 }
 
+/** Write the runtime snapshot to disk now (cancels any pending debounced save). Errors are logged, not thrown. */
 function flushRuntimeState(reason = 'unspecified') {
   if (runtimeStateSaveTimer) {
     clearTimeout(runtimeStateSaveTimer);
@@ -627,6 +679,10 @@ function flushRuntimeState(reason = 'unspecified') {
   }
 }
 
+/**
+ * Save the runtime snapshot after RUNTIME_STATE_SAVE_DEBOUNCE_MS, or right away
+ * with { immediate: true }. Calls during a pending debounce are merged into it.
+ */
 function scheduleRuntimeStateSave(reason = 'unspecified', options = {}) {
   const { immediate = false } = options;
   if (immediate) {
@@ -641,6 +697,11 @@ function scheduleRuntimeStateSave(reason = 'unspecified', options = {}) {
   }, Math.max(0, RUNTIME_STATE_SAVE_DEBOUNCE_MS));
 }
 
+/**
+ * Startup: reload data/runtime_state.json into the in-memory state, rebuild the
+ * coverage grid from the saved boundary, and restore bridge counters. Falls back to
+ * the mission database for the boundary and base station if the file is missing.
+ */
 function restoreRuntimeState() {
   let snapshot = null;
   try {
@@ -710,21 +771,25 @@ function restoreRuntimeState() {
   }
 }
 
+/** Promise that resolves after ms milliseconds. */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** True if value is a finite number within [min, max]. */
 function isFiniteCoordinate(value, min, max) {
   const num = Number(value);
   return Number.isFinite(num) && num >= min && num <= max;
 }
 
+/** True if point has a valid latitude (-90..90) and longitude (-180..180). */
 function isValidLatLonPoint(point) {
   return Boolean(point)
     && isFiniteCoordinate(point.lat, -90, 90)
     && isFiniteCoordinate(point.lon, -180, 180);
 }
 
+/** Great-circle (haversine) distance in metres; Infinity if either point is invalid. */
 function estimatePointDistanceMeters(a, b) {
   if (!isValidLatLonPoint(a) || !isValidLatLonPoint(b)) return Number.POSITIVE_INFINITY;
   const toRadians = (degrees) => (Number(degrees) * Math.PI) / 180;
@@ -740,10 +805,12 @@ function estimatePointDistanceMeters(a, b) {
   return 2 * earthRadiusM * Math.atan2(Math.sqrt(haversine), Math.sqrt(Math.max(0, 1 - haversine)));
 }
 
+/** Unique-enough command id ("cmd_<ms>_<random>") used to track a command end to end. */
 function createCommandId() {
   return `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Cap state.commandHistory at COMMAND_HISTORY_LIMIT entries (newest first). */
 function trimCommandHistory() {
   if (!Array.isArray(state.commandHistory)) {
     state.commandHistory = [];
@@ -754,6 +821,11 @@ function trimCommandHistory() {
   }
 }
 
+/**
+ * How far a command has got: backend queued -> base station forwarded -> LoRa
+ * acknowledged -> robot applied (or failed / timed out), plus details of the last
+ * parsed ACK from the base station.
+ */
 function buildCommandTransportStatus(commandId, status, bridgeStatus = bridge.getStatus()) {
   const safeStatus = status ?? null;
   const bridgeCommandId = bridgeStatus.baseStation?.lastCmdId ?? null;
@@ -794,6 +866,7 @@ function buildCommandTransportStatus(commandId, status, bridgeStatus = bridge.ge
   };
 }
 
+/** Insert or update a command-history entry by commandId and move it to the front. */
 function upsertCommandHistory(entry) {
   if (!entry?.commandId) return;
   if (!Array.isArray(state.commandHistory)) {
@@ -814,6 +887,10 @@ function upsertCommandHistory(entry) {
   trimCommandHistory();
 }
 
+/**
+ * Record a command's latest status in state and history, and broadcast it to
+ * dashboards as a COMMAND_RECEIVED WebSocket event.
+ */
 function updateCommandTracking(commandId, patch = {}) {
   if (!commandId) return;
   const timestamp = Date.now();
@@ -847,11 +924,17 @@ function updateCommandTracking(commandId, patch = {}) {
   });
 }
 
+/** Command used when GPS is lost during a mission: ESTOP if GPS_FAILSAFE_ACTION says so, otherwise PAUSE. */
 function resolveGpsFailsafeAction() {
   if (GPS_FAILSAFE_ACTION === CMD.ESTOP) return CMD.ESTOP;
   return CMD.PAUSE;
 }
 
+/**
+ * Is the robot's GPS good enough to start a mission? Checks for telemetry, a valid
+ * position, freshness, a fix, GPS_READY_MIN_SAT satellites and GPS_READY_MAX_HDOP.
+ * With allowWeakGps only a valid position is required. Returns {ready, reason}.
+ */
 function getRobotGpsStatus(robot = state.robot, options = {}) {
   const allowWeakGps = options?.allowWeakGps === true;
 
@@ -900,6 +983,7 @@ function getRobotGpsStatus(robot = state.robot, options = {}) {
   return { ready: true, reason: null };
 }
 
+/** GPS readiness of the telemetry saved when a demo spot was marked. */
 function getDemoSpotGpsStatus(spot, label) {
   const robot = spot?.robot ?? null;
   if (!robot) {
@@ -916,6 +1000,7 @@ function getDemoSpotGpsStatus(spot, label) {
   };
 }
 
+/** GPS readiness for demo Spot A (start) and Spot B (end). */
 function getDemoSpotStatuses() {
   return {
     start: getDemoSpotGpsStatus(state.demo?.spots?.start, 'Spot A'),
@@ -923,6 +1008,7 @@ function getDemoSpotStatuses() {
   };
 }
 
+/** Demo settings with defaults filled in and out-of-range values replaced by safe defaults. */
 function getDemoConfig() {
   const current = state.demo?.config ?? {};
   const laneWidthM = Number(current.laneWidthM ?? 3.0);
@@ -968,6 +1054,11 @@ function getDemoConfig() {
   };
 }
 
+/**
+ * Can the demo run? Lists blockers: demo mode off, no command transport, spots not
+ * marked, weak GPS (unless allowed), no path, waypoints not committed, or mission not
+ * CONFIGURING/PAUSED. readyToRun is true when there are none.
+ */
 function resolveDemoReadiness() {
   const missionState = currentMissionState();
   const demoConfig = getDemoConfig();
@@ -1017,16 +1108,24 @@ function resolveDemoReadiness() {
   };
 }
 
+/** Command used when telemetry goes stale mid-mission: PAUSE if configured, otherwise ESTOP. */
 function resolveTelemetryFailsafeAction() {
   if (TELEMETRY_FAILSAFE_ACTION === CMD.PAUSE) return CMD.PAUSE;
   return CMD.ESTOP;
 }
 
+/** Command used when the robot leaves the area: PAUSE if configured, otherwise ESTOP. */
 function resolveGeofenceFailsafeAction() {
   if (GEOFENCE_FAILSAFE_ACTION === CMD.PAUSE) return CMD.PAUSE;
   return CMD.ESTOP;
 }
 
+/**
+ * Geofence test on the coverage grid: true if any inside cell is within the
+ * tolerance (GEOFENCE_TOLERANCE_M, or the demo tolerance in demo mode, at least one
+ * cell) of the robot. Also true when there is no area or no position, so the
+ * geofence only acts once both exist.
+ */
 function isRobotInsideCoverageArea(robotPoint, options = {}) {
   if (!state.coverage || !robotPoint) return true;
   const { row, col } = worldToGrid(state.coverage, robotPoint);
@@ -1051,6 +1150,7 @@ function isRobotInsideCoverageArea(robotPoint, options = {}) {
   return false;
 }
 
+/** Radius around the robot marked as covered per telemetry point (COVERAGE_MARK_RADIUS_M, default 0.5 m). */
 function resolveCoverageMarkRadiusM() {
   if (!Number.isFinite(COVERAGE_MARK_RADIUS_M) || COVERAGE_MARK_RADIUS_M <= 0) {
     return 0.5;
@@ -1058,6 +1158,7 @@ function resolveCoverageMarkRadiusM() {
   return COVERAGE_MARK_RADIUS_M;
 }
 
+/** Grid width, height and cell count a boundary would produce at cellSizeM, without building it. */
 function estimateGridCellCount(boundaryLatLon, cellSizeM) {
   if (!Array.isArray(boundaryLatLon) || boundaryLatLon.length < 3 || !Number.isFinite(cellSizeM) || cellSizeM <= 0) {
     return { width: 1, height: 1, cells: 1 };
@@ -1075,6 +1176,10 @@ function estimateGridCellCount(boundaryLatLon, cellSizeM) {
   return { width, height, cells: width * height };
 }
 
+/**
+ * Pick the cell size for a new area: the requested size (clamped), enlarged when
+ * needed so the grid stays under MAX_INPUT_AREA_CELLS.
+ */
 function resolveInputAreaCellSize(boundaryLatLon, requestedCellSizeM) {
   const requested = Number.isFinite(requestedCellSizeM)
     ? clampNumber(requestedCellSizeM, MIN_INPUT_AREA_CELL_SIZE_M, MAX_INPUT_AREA_CELL_SIZE_M)
@@ -1102,6 +1207,7 @@ function resolveInputAreaCellSize(boundaryLatLon, requestedCellSizeM) {
   };
 }
 
+/** API key from the x-api-key header or an Authorization: Bearer header, or null. */
 function readApiKey(req) {
   const directHeader = req.header('x-api-key');
   if (typeof directHeader === 'string' && directHeader.trim()) {
@@ -1117,6 +1223,7 @@ function readApiKey(req) {
   return null;
 }
 
+/** 'app' or 'board' depending on which key set holds the request's key, else null. */
 function identifyClientRole(req) {
   const apiKey = readApiKey(req);
   if (!apiKey) return null;
@@ -1125,6 +1232,10 @@ function identifyClientRole(req) {
   return null;
 }
 
+/**
+ * Express middleware factory that rejects (401) requests whose key isn't in one of
+ * allowedRoles. Passes everything through while API_AUTH_ENABLED is false (see above).
+ */
 function requireClientRole(allowedRoles) {
   const allowed = new Set(allowedRoles);
 
@@ -1151,6 +1262,10 @@ const requireApp = requireClientRole(['app']);
 const requireBoard = requireClientRole(['board']);
 const requireAppOrBoard = requireClientRole(['app', 'board']);
 
+/**
+ * Fixed-window rate limiter keyed by bucket, role and client IP. Answers 429 once
+ * limitPerWindow requests arrive within windowMs. Counts live in memory only.
+ */
 function makeRateLimitMiddleware(bucketName, limitPerWindow, windowMs) {
   return (req, res, next) => {
     const role = req.clientRole ?? identifyClientRole(req) ?? 'anon';
@@ -1183,19 +1298,26 @@ function makeRateLimitMiddleware(bucketName, limitPerWindow, windowMs) {
 const rateLimitCommand = makeRateLimitMiddleware('command', COMMAND_RATE_LIMIT_PER_WINDOW, REQUEST_RATE_LIMIT_WINDOW_MS);
 const rateLimitTelemetry = makeRateLimitMiddleware('telemetry', TELEMETRY_RATE_LIMIT_PER_WINDOW, REQUEST_RATE_LIMIT_WINDOW_MS);
 
+/** Clear workflow ticks and operator notes, and save right away. */
 function resetOperatorState() {
   state.operator = createOperatorState();
   scheduleRuntimeStateSave('operator.reset', { immediate: true });
 }
 
+/** Age of the latest robot telemetry in ms (null if none). */
 function telemetryAgeMs(now = Date.now()) {
   return supervisionTelemetryAgeMs(state.robot, now);
 }
 
+/** True if robot telemetry is missing or older than SUPERVISION_TELEMETRY_STALE_MS. */
 function isTelemetryStale(now = Date.now()) {
   return supervisionIsTelemetryStale(state.robot, SUPERVISION_TELEMETRY_STALE_MS, now);
 }
 
+/**
+ * True when the operator must send RESET before going on: the robot reports
+ * ESTOP/ERROR, the last fault stopped or paused it, or a fail-safe has fired.
+ */
 function recoveryResetNeeded() {
   const robotState = String(state.robot?.state ?? '').trim().toUpperCase();
   if ([ROBOT_STATE.ESTOP, ROBOT_STATE.ERROR].includes(robotState)) {
@@ -1214,6 +1336,10 @@ function recoveryResetNeeded() {
   );
 }
 
+/**
+ * Clear the fail-safe records (telemetry, GPS, geofence, last stopping fault) that
+ * the caller says have recovered. Returns true if anything changed.
+ */
 function clearRecoveredSafetyState({ telemetryRecovered = false, gpsRecovered = false, geofenceRecovered = false, faultRecovered = false } = {}) {
   let changed = false;
 
@@ -1250,6 +1376,10 @@ function clearRecoveredSafetyState({ telemetryRecovered = false, gpsRecovered = 
   return changed;
 }
 
+/**
+ * After a RESET: clear every fail-safe record and the last fault, and show an
+ * ESTOP/ERROR robot as PAUSE until fresh telemetry arrives.
+ */
 function clearResetRecoveryState() {
   clearRecoveredSafetyState({
     telemetryRecovered: true,
@@ -1267,20 +1397,27 @@ function clearResetRecoveryState() {
   }
 }
 
+/** Age of the last status posted by a remote base station, or null. */
 function remoteBaseStationAgeMs(now = Date.now()) {
   if (!state.remoteBaseStation?.receivedAt) return null;
   return Math.max(0, now - state.remoteBaseStation.receivedAt);
 }
 
+/** True if a remote base station posted status within REMOTE_BASE_STATION_STALE_MS. */
 function isRemoteBaseStationFresh(now = Date.now()) {
   const age = remoteBaseStationAgeMs(now);
   return typeof age === 'number' && age <= REMOTE_BASE_STATION_STALE_MS;
 }
 
+/** True if commands can go through the remote queue (see getRemoteCommandFallbackReadiness). */
 function isRemoteCommandFallbackReady(now = Date.now()) {
   return getRemoteCommandFallbackReadiness(now).ok;
 }
 
+/**
+ * Can the remote queue carry commands? Needs a fresh remote base-station status
+ * whose Wi-Fi link is up (or unreported). Returns {ok, reason, diagnostics}.
+ */
 function getRemoteCommandFallbackReadiness(now = Date.now()) {
   const diagnostics = buildRemoteBaseStationDiagnostics(now);
   if (!diagnostics.present) {
@@ -1307,6 +1444,10 @@ function getRemoteCommandFallbackReadiness(now = Date.now()) {
   return { ok: true, reason: null, diagnostics };
 }
 
+/**
+ * Turn a status payload posted by a remote base station (snake_case or camelCase)
+ * into the shape stored in state.remoteBaseStation. Null for a non-object.
+ */
 function normalizeRemoteBaseStationStatus(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
 
@@ -1355,6 +1496,7 @@ function normalizeRemoteBaseStationStatus(payload) {
   };
 }
 
+/** Summary of the remote base station's last status for diagnostics and readiness checks. */
 function buildRemoteBaseStationDiagnostics(now = Date.now()) {
   const ageMs = remoteBaseStationAgeMs(now);
   const fresh = isRemoteBaseStationFresh(now);
@@ -1374,6 +1516,7 @@ function buildRemoteBaseStationDiagnostics(now = Date.now()) {
   };
 }
 
+/** Map a free-text delivery status from the base station onto COMMAND_STATUS (null if unknown). */
 function normalizeRemoteTrackedStatus(rawStatus) {
   const token = String(rawStatus ?? '').trim().toLowerCase();
   if (!token) return null;
@@ -1385,6 +1528,11 @@ function normalizeRemoteTrackedStatus(rawStatus) {
   return null;
 }
 
+/**
+ * Best guess that a waypoint set sent through the remote queue was accepted: the
+ * remote base station's last command was WPLOAD, it was acknowledged or applied, and
+ * its queue is empty. "Likely" because it relies on the base station's report.
+ */
 function isRemoteWaypointPushLikelyCommitted(now = Date.now()) {
   const fallback = getRemoteCommandFallbackReadiness(now);
   if (!fallback.ok) {
@@ -1410,6 +1558,13 @@ function isRemoteWaypointPushLikelyCommitted(now = Date.now()) {
   };
 }
 
+/**
+ * Effective waypoint state ('none', 'pending', 'committed', 'failed' or
+ * 'remote-queued'), combining the direct bridge's own state with what the base
+ * station reports and the remote queue. A WPLOAD seen by the base station counts as
+ * committed unless its status says otherwise; this does not prove the robot loaded
+ * the waypoints (see _waitForAck in lora_bridge.js).
+ */
 function resolveWaypointPushState(now = Date.now()) {
   const bridgeStatus = bridge.getStatus();
   const localState = bridgeStatus.wpPushState ?? 'none';
@@ -1452,6 +1607,7 @@ function resolveWaypointPushState(now = Date.now()) {
   return isRemoteWaypointPushLikelyCommitted(now).ok ? 'committed' : localState;
 }
 
+/** Map a COMMAND_STATUS onto the transport stage shown in the UI. */
 function transportStageForStatus(status) {
   switch (status) {
     case COMMAND_STATUS.APPLIED:
@@ -1469,6 +1625,11 @@ function transportStageForStatus(status) {
   }
 }
 
+/**
+ * Housekeeping for the remote queue: time out commands never picked up within
+ * REMOTE_COMMAND_STALE_MS, give up on drive commands leased too often without an
+ * ACK, and drop delivered entries after REMOTE_COMMAND_ACK_RETENTION_MS.
+ */
 function pruneRemoteCommandQueue(now = Date.now()) {
   for (let index = remoteCommandQueue.length - 1; index >= 0; index -= 1) {
     const entry = remoteCommandQueue[index];
@@ -1510,15 +1671,18 @@ function pruneRemoteCommandQueue(now = Date.now()) {
   }
 }
 
+/** Number of remote-queue commands not yet delivered (prunes first). */
 function pendingRemoteCommandCount(now = Date.now()) {
   pruneRemoteCommandQueue(now);
   return remoteCommandQueue.filter((entry) => !entry.deliveryAcked).length;
 }
 
+/** Upper-case, trimmed command text ('' for non-strings). */
 function normalizeRemoteQueueCommand(cmd) {
   return typeof cmd === 'string' ? cmd.trim().toUpperCase() : '';
 }
 
+/** True for drive commands (F/B/L/R/STOP and D:/DRIVE joystick frames). */
 function isMotionWireCommand(cmd) {
   const token = normalizeRemoteQueueCommand(cmd);
   return token === CMD.FORWARD
@@ -1531,6 +1695,7 @@ function isMotionWireCommand(cmd) {
     || token.startsWith('DRIVE,');
 }
 
+/** True for mode commands (MANUAL, AUTO, PAUSE, ESTOP, RESET). */
 function isModeWireCommand(cmd) {
   const token = normalizeRemoteQueueCommand(cmd);
   return token === CMD.MANUAL
@@ -1540,6 +1705,12 @@ function isModeWireCommand(cmd) {
     || token === CMD.RESET;
 }
 
+/**
+ * Add a command to the remote queue that a base station polls for. A new drive or
+ * mode command replaces any undelivered drive or mode command (but never a queued
+ * ESTOP or RESET), so stale motion isn't replayed. When the queue is full the
+ * oldest entries are dropped. Re-queuing the same commandId returns the existing entry.
+ */
 function enqueueRemoteCommand({ commandId, cmd, source = 'remote-bridge' }) {
   pruneRemoteCommandQueue();
   const existing = remoteCommandQueue.find((entry) => entry.commandId === commandId);
@@ -1582,6 +1753,11 @@ function enqueueRemoteCommand({ commandId, cmd, source = 'remote-bridge' }) {
   return entry;
 }
 
+/**
+ * Queue a whole waypoint upload for the remote path: WPCLEAR, then WPB batches
+ * (or WP: when a batch holds one point), then WPLOAD:<n>. Returns 202 once queued;
+ * delivery is tracked through the base station's command ACKs.
+ */
 function queueRemoteWaypointPush(points, source = 'remote-bridge') {
   if (!Array.isArray(points) || points.length === 0) {
     return { ok: false, status: 400, error: 'No waypoint set available for remote queue', sent: 0 };
@@ -1664,6 +1840,10 @@ function queueRemoteWaypointPush(points, source = 'remote-bridge') {
   };
 }
 
+/**
+ * Next undelivered command for a polling base station, or null. A command handed
+ * out within REMOTE_COMMAND_LEASE_RETRY_MS isn't handed out again yet.
+ */
 function peekRemoteCommandForBoard(now = Date.now()) {
   pruneRemoteCommandQueue(now);
   const pending = remoteCommandQueue.find((entry) => !entry.deliveryAcked) ?? null;
@@ -1677,6 +1857,10 @@ function peekRemoteCommandForBoard(now = Date.now()) {
   return pending;
 }
 
+/**
+ * Record a base station's delivery report for a queued command. Status 'retry'
+ * leaves it pending; any other status marks it delivered. Returns the entry or null.
+ */
 function acknowledgeRemoteCommand(commandId, payload = {}) {
   const entry = remoteCommandQueue.find((item) => item.commandId === commandId);
   if (!entry) {
@@ -1708,10 +1892,12 @@ function acknowledgeRemoteCommand(commandId, payload = {}) {
   return entry;
 }
 
+/** The operator's tick for one checklist step, or null. */
 function getWorkflowAck(workflowId, stepId) {
   return state.operator.workflowAcks[workflowId]?.[stepId] ?? null;
 }
 
+/** Tick or untick a manual checklist step and save right away. Returns the tick or null. */
 function setWorkflowAck(workflowId, stepId, checked, meta = {}) {
   if (!state.operator.workflowAcks[workflowId]) {
     state.operator.workflowAcks[workflowId] = {};
@@ -1737,6 +1923,10 @@ function setWorkflowAck(workflowId, stepId, checked, meta = {}) {
   return ack;
 }
 
+/**
+ * Add an operator note (keeps the last 100), copy it into the mission notes and
+ * the event log, and save.
+ */
 function addOperatorNote({ text, category = 'general', actor = 'operator' }) {
   const note = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1756,6 +1946,7 @@ function addOperatorNote({ text, category = 'general', actor = 'operator' }) {
   return note;
 }
 
+/** Dashboard action gates for the current state (see supervision.js). */
 function buildAllowedActions() {
   const gpsStatus = getRobotGpsStatus();
   return buildSupervisionAllowedActions({
@@ -1771,6 +1962,7 @@ function buildAllowedActions() {
   });
 }
 
+/** Operator alerts for the current state (see supervision.js). */
 function buildAlerts(now = Date.now()) {
   const gpsStatus = getRobotGpsStatus();
   const connectivity = buildConnectionState(now);
@@ -1792,6 +1984,7 @@ function buildAlerts(now = Date.now()) {
   });
 }
 
+/** Preflight, recovery and shutdown checklists for the current state (see supervision.js). */
 function buildOperatorWorkflows() {
   return buildSupervisionWorkflows({
     missionState: currentMissionState(),
@@ -1804,6 +1997,11 @@ function buildOperatorWorkflows() {
   });
 }
 
+/**
+ * Health of each link for the dashboard: backend/database, base station (local
+ * direct path or a fresh remote bridge, and which network path is in use), robot
+ * telemetry and GPS, plus a recovery hint.
+ */
 function buildConnectionState(now = Date.now()) {
   const bridgeStatus = bridge.getStatus();
   const dbOk = db.ping();
@@ -2060,10 +2258,17 @@ function buildConnectionState(now = Date.now()) {
   };
 }
 
+/** True if hostname is a dotted IPv4 address. */
 function isIpv4Host(hostname) {
   return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(hostname ?? '').trim());
 }
 
+/**
+ * URL a phone can use to send manual drive commands straight to the gateway:
+ * the gateway's advertised manual URL, else the selected base station. A .local name
+ * is swapped for an mDNS IPv4 address when one is known (phones often can't resolve
+ * .local). Null on the remote path.
+ */
 function resolveManualCommandUrl(bridgeStatus) {
   const gatewayManualUrl = typeof bridgeStatus?.baseStation?.gatewayManualUrl === 'string'
     ? bridgeStatus.baseStation.gatewayManualUrl.trim()
@@ -2120,6 +2325,10 @@ function resolveManualCommandUrl(bridgeStatus) {
   return selectedUrl;
 }
 
+/**
+ * Called on a timer: once the scheduled time has passed, start the mission (or
+ * resume it if PAUSED). A blocked start cancels the schedule and records why.
+ */
 async function maybeRunScheduledMission() {
   const automation = getAutomationSnapshot();
   if (!automation.enabled || !automation.scheduledRunAt) return;
@@ -2147,6 +2356,11 @@ async function maybeRunScheduledMission() {
   }
 }
 
+/**
+ * Full supervision payload for the dashboard (WS SUPERVISION_UPDATED and
+ * GET supervision): mission, LoRa bridge, robot, coverage, connectivity, alerts,
+ * allowed actions, demo readiness and metrics.
+ */
 function buildSupervisionSummary() {
   const now = Date.now();
   const robotAgeMs = telemetryAgeMs(now);
@@ -2229,6 +2443,12 @@ function buildSupervisionSummary() {
   };
 }
 
+/**
+ * Demo-only obstacle reaction while a mission runs, from the robot's left/right
+ * proximity readings: within obstacleStopCm send STOP; within obstacleSidestepCm turn
+ * away (LEFT/RIGHT) for obstacleSidestepMs, then STOP. Then waits obstacleCooldownMs.
+ * The robot does not resume driving by itself afterwards.
+ */
 async function enforceDemoObstaclePolicy(triggerSource = 'telemetry') {
   if (!state.demo?.enabled) return;
   const config = getDemoConfig();
@@ -2320,6 +2540,12 @@ async function enforceDemoObstaclePolicy(triggerSource = 'telemetry') {
   }
 }
 
+/**
+ * Fail-safe: while a mission runs, if the robot is outside the area (plus
+ * tolerance), send ESTOP (default, also aborts the mission) or PAUSE. In demo mode
+ * it pauses instead when GEOFENCE_DEMO_SOFT_ACTION is on (default).
+ * Repeats at most once per GEOFENCE_FAILSAFE_COOLDOWN_MS.
+ */
 async function enforceGeofenceFailsafePolicy(triggerSource = 'telemetry') {
   if (!GEOFENCE_FAILSAFE_ENABLED) return;
   if (safetyMonitorInFlight) return;
@@ -2407,6 +2633,11 @@ async function enforceGeofenceFailsafePolicy(triggerSource = 'telemetry') {
   }
 }
 
+/**
+ * Fail-safe: while a mission runs, if robot telemetry is stale, send ESTOP
+ * (default, also aborts the mission) or PAUSE. The command still has to reach the
+ * robot over the radio, which may be the link that failed.
+ */
 async function enforceTelemetryFailsafePolicy() {
   if (!TELEMETRY_FAILSAFE_ENABLED) return;
   if (safetyMonitorInFlight) return;
@@ -2488,6 +2719,10 @@ async function enforceTelemetryFailsafePolicy() {
   }
 }
 
+/**
+ * Fail-safe: while a mission runs with fresh telemetry, if GPS is no longer
+ * ready (getRobotGpsStatus), send PAUSE (default) or ESTOP.
+ */
 async function enforceGpsFailsafePolicy() {
   if (!GPS_FAILSAFE_ENABLED) return;
   if (safetyMonitorInFlight) return;
@@ -2579,10 +2814,12 @@ async function enforceGpsFailsafePolicy() {
   }
 }
 
+/** Broadcast the supervision summary to all WebSocket clients. */
 function publishSupervision() {
   publish(WS_EVENT.SUPERVISION_UPDATED, buildSupervisionSummary());
 }
 
+/** Broadcast workflows, notes, demo and automation state to all WebSocket clients. */
 function publishOperator() {
   publish(WS_EVENT.OPERATOR_UPDATED, {
     workflows: buildOperatorWorkflows(),
@@ -2595,6 +2832,7 @@ function publishOperator() {
 restoreRuntimeState();
 scheduleRuntimeStateSave('startup.reconciled', { immediate: true });
 
+/** Coverage %, fault count and command count recorded when a mission ends. */
 function buildFinalMissionStats() {
   const stats = state.coverage ? coverageStats(state.coverage) : null;
   return {
@@ -2604,6 +2842,7 @@ function buildFinalMissionStats() {
   };
 }
 
+/** Accept only known CMD values and waypoint commands; anything else is a 400. */
 function arbitrateCommand(cmd) {
   if (Object.values(CMD).includes(cmd)) {
     return { ok: true };
@@ -2616,6 +2855,12 @@ function arbitrateCommand(cmd) {
   return { ok: false, status: 400, error: `Unsupported command: ${cmd}` };
 }
 
+/**
+ * Keep the server's mission state in step with a command sent to the robot:
+ * ESTOP aborts, PAUSE pauses, AUTO starts or resumes, MANUAL or a drive command
+ * pauses a running mission (manual override), RESET clears fail-safe records and
+ * resets a finished mission. Drive/stop commands also interrupt demo playback.
+ */
 function syncMissionToCommand(cmd) {
   if (state.demo?.playback?.active && (
     cmd === CMD.PAUSE
@@ -2699,14 +2944,17 @@ function syncMissionToCommand(cmd) {
   }
 }
 
+/** True for PAUSE, ESTOP and RESET. */
 function commandRequiresStrictConfirmation(cmd) {
   return [CMD.PAUSE, CMD.ESTOP, CMD.RESET].includes(cmd);
 }
 
+/** Only wait for the robot to report a new state when telemetry is live. */
 function shouldRequireLiveStateConfirmation(now = Date.now()) {
   return Boolean(state.robot?.timestampMs) && !isTelemetryStale(now);
 }
 
+/** Robot state that telemetry should report after a mode command (RESET -> PAUSE), or null. */
 function expectedRobotStateForCommand(cmd) {
   switch (cmd) {
     case CMD.AUTO:
@@ -2724,6 +2972,10 @@ function expectedRobotStateForCommand(cmd) {
   }
 }
 
+/**
+ * Poll the latest telemetry until the robot reports expectedState (newer than
+ * afterTimestampMs) or the timeout passes. Returns {ok, ...}.
+ */
 async function waitForRobotState(expectedState, options = {}) {
   if (!expectedState) {
     return { ok: true, state: null };
@@ -2755,6 +3007,11 @@ async function waitForRobotState(expectedState, options = {}) {
   };
 }
 
+/**
+ * Turn demo mode on or off and merge any config changes. Turning it off stops
+ * any demo playback. While it is on, normal mission start and waypoint pushes are
+ * blocked (see assertHardwareAllowed).
+ */
 function setDemoMode(enabled, source = 'operator', configPatch = null) {
   if (!enabled && state.demo?.playback?.active) {
     stopDemoPlayback('Demo mode disabled', {
@@ -2787,6 +3044,7 @@ function setDemoMode(enabled, source = 'operator', configPatch = null) {
   return state.demo;
 }
 
+/** Save the robot's current telemetry as demo Spot A ('start') or Spot B ('end'). */
 function markDemoSpot(kind, note = null, source = 'operator') {
   const normalizedKind = kind === 'end' ? 'end' : 'start';
   const robot = state.robot
@@ -2835,6 +3093,13 @@ function markDemoSpot(kind, note = null, source = 'operator') {
   return spot;
 }
 
+/**
+ * Build a rectangular demo lane from Spot A to Spot B: laneWidthM wide (at least
+ * DEMO_MIN_LANE_WIDTH_M), with a short lead-in past each end. If the spots are closer
+ * than minSpotDistanceM, a short lane (at least 1.25 m) is generated from Spot A
+ * along the saved heading, or away from the base station, and a warning is returned.
+ * The heading is used as a math angle here (cos for east, sin for north).
+ */
 function buildDemoBoundaryFromSpots(startSpot, endSpot, laneWidthM = 3.0, minSpotDistanceM = DEMO_MIN_SPOT_DISTANCE_M, anchorBaseStation = null) {
   const start = startSpot?.robot;
   const end = endSpot?.robot;
@@ -2928,6 +3193,7 @@ function buildDemoBoundaryFromSpots(startSpot, endSpot, laneWidthM = 3.0, minSpo
   };
 }
 
+/** Linear interpolation between two local {x, y} points. */
 function interpolateLocalPoint(a, b, t) {
   return {
     x: a.x + (b.x - a.x) * t,
@@ -2935,6 +3201,10 @@ function interpolateLocalPoint(a, b, t) {
   };
 }
 
+/**
+ * Back-and-forth (snake) path across the demo lane: lanes spaced coverageWidthM
+ * apart (0.35 m minimum), fitted to at most 48 waypoints.
+ */
 function buildIndoorDemoSnakePath(geometry, options = {}) {
   if (!geometry?.ok) {
     return { ok: false, reason: geometry?.error, points: [] };
@@ -2988,12 +3258,14 @@ function buildIndoorDemoSnakePath(geometry, options = {}) {
   };
 }
 
+/** Wrap a heading into [0, 360), or null if it isn't a number. */
 function normalizeHeadingDegrees(value) {
   if (!Number.isFinite(Number(value))) return null;
   const normalized = Number(value) % 360;
   return normalized < 0 ? normalized + 360 : normalized;
 }
 
+/** Signed smallest turn from one heading to another, in -180..180 degrees. */
 function shortestHeadingDeltaDeg(fromDeg, toDeg) {
   const from = normalizeHeadingDegrees(fromDeg);
   const to = normalizeHeadingDegrees(toDeg);
@@ -3024,6 +3296,7 @@ function createDemoPlaybackSnapshot(patch = {}) {
   };
 }
 
+/** Update the demo playback snapshot, broadcast it, and save if a reason is given. */
 function setDemoPlaybackState(patch = {}, saveReason = null) {
   state.demo = {
     ...state.demo,
@@ -3037,6 +3310,15 @@ function setDemoPlaybackState(patch = {}, saveReason = null) {
   return state.demo.playback;
 }
 
+/**
+ * Turn a waypoint path into a timed, open-loop list of manual actions: for each
+ * segment, turn LEFT/RIGHT for |angle| / turnRateDegPerS, then FORWARD for
+ * distance / speedMps, with STOP pulses between. Headings follow the math convention
+ * (atan2, 0 = east, counter-clockwise); the first turn starts from the robot's
+ * reported heading. powerPct is recorded in the plan for display, but the commands
+ * sent are plain F/L/R/S, so the robot drives at its own fixed manual speed.
+ * There is no position feedback during playback.
+ */
 function buildDemoPlaybackPlan(points = state.lastPath, options = {}) {
   if (!Array.isArray(points) || points.length < 2) {
     return { ok: false, reason: 'Build a demo path with at least two points first.' };
@@ -3152,6 +3434,10 @@ function buildDemoPlaybackPlan(points = state.lastPath, options = {}) {
   };
 }
 
+/**
+ * Stop a running demo playback: invalidates the run loop, optionally sends STOP,
+ * and optionally completes the mission.
+ */
 async function stopDemoPlayback(reason = 'stopped', options = {}) {
   const { sendStop = true, finalizeMission = false, source = 'demo.playback.stop' } = options;
   const playback = state.demo?.playback ?? null;
@@ -3186,6 +3472,12 @@ async function stopDemoPlayback(reason = 'stopped', options = {}) {
   return { ok: true, active: true };
 }
 
+/**
+ * Run a playback plan in the background: switch the robot to MANUAL, start (or
+ * resume) the mission, then send each action and sleep for its duration. Stops if
+ * demo mode is turned off, the mission leaves RUNNING, a send fails, or a newer run
+ * starts. Completes the mission when the plan finishes. Returns immediately.
+ */
 function launchDemoPlayback(plan, source = 'demo-mode.run') {
   const runId = activeDemoPlaybackRunId + 1;
   activeDemoPlaybackRunId = runId;
@@ -3301,6 +3593,11 @@ function launchDemoPlayback(plan, source = 'demo-mode.run') {
   return state.demo.playback;
 }
 
+/**
+ * Set a new work area: build the coverage grid, clear the robot, trail, path and
+ * waypoint state, reset operator checklists, and reset (or abort and reset) any
+ * active mission before configuring a new one.
+ */
 function configureActiveArea(baseStation, boundary, cellSizeM, homePoint = null) {
   const cellPlan = resolveInputAreaCellSize(boundary, Number(cellSizeM));
   const capturedHomePoint = normalizeLatLonPoint(homePoint, null)
@@ -3346,6 +3643,12 @@ function configureActiveArea(baseStation, boundary, cellSizeM, homePoint = null)
   return { stats, cellPlan, homePoint: capturedHomePoint };
 }
 
+/**
+ * Plan the robot's path on the current area and store it as state.lastPath:
+ * a coverage sweep (findCoveragePath) or point-to-point route (findPath), with an
+ * ingress leg from the start point and an optional return leg home. Every waypoint
+ * gets the same saltPct/brinePct. Also builds direction arrows, logs and broadcasts it.
+ */
 function buildMissionPath({ mode = 'coverage', startPoint, goalPoint, coverageWidthM, saltPct, brinePct, homePoint = null, returnToBase = false, sweepDirection = 'auto', preferMinTurns = true }) {
   const normalizedStart = normalizeLatLonPoint(startPoint, null);
   state.homePoint = normalizeLatLonPoint(homePoint, null)
@@ -3446,6 +3749,7 @@ function buildMissionPath({ mode = 'coverage', startPoint, goalPoint, coverageWi
   };
 }
 
+/** Coverage-path shortcut for buildMissionPath() with return-to-base and minimum turns on. */
 function planCoveragePathForCurrentArea({ startPoint, goalPoint, coverageWidthM, saltPct, brinePct, homePoint = null, returnToBase = true, sweepDirection = 'auto' }) {
   return buildMissionPath({
     mode: 'coverage',
@@ -3461,10 +3765,12 @@ function planCoveragePathForCurrentArea({ startPoint, goalPoint, coverageWidthM,
   });
 }
 
+/** True while demo mode is on. */
 function isHardwareLockedForDemo() {
   return Boolean(state.demo?.enabled);
 }
 
+/** 409 error result if demo mode blocks this action (unless allowWhenDemo), else {ok: true}. */
 function assertHardwareAllowed(actionLabel, options = {}) {
   const { allowWhenDemo = false } = options;
   if (!isHardwareLockedForDemo() || allowWhenDemo) {
@@ -3477,6 +3783,7 @@ function assertHardwareAllowed(actionLabel, options = {}) {
   };
 }
 
+/** Commands still allowed through /command while demo mode is on (stops, resets and manual driving). */
 function isDemoSafeCommand(cmd) {
   return [
     CMD.ESTOP,
@@ -3492,6 +3799,10 @@ function isDemoSafeCommand(cmd) {
   ].includes(cmd);
 }
 
+/**
+ * Send a command by the remote queue instead of the direct base station: queue
+ * it, track it as QUEUED, update mission state, and answer 202.
+ */
 function queueDispatchedRemoteCommand({ commandId, cmd, wireCommand = cmd, source, syncMission = true }) {
   const queued = enqueueRemoteCommand({ commandId, cmd: wireCommand, source });
   if (!queued) {
@@ -3553,6 +3864,14 @@ function queueDispatchedRemoteCommand({ commandId, cmd, wireCommand = cmd, sourc
   };
 }
 
+/**
+ * Main command path. Checks the command, then sends it to the robot through the
+ * direct base station (lora_bridge), or through the remote queue when only a remote
+ * base station is reachable (also tried after a direct failure). Records the command,
+ * updates mission state (syncMission), and optionally waits for the LoRa ACK and/or
+ * for telemetry to show the new robot state.
+ * An ACK timeout is reported as 202 "forwarded", not as a failure.
+ */
 async function dispatchCommand(cmd, options = {}) {
   const {
     syncMission = true,
@@ -3744,6 +4063,10 @@ async function dispatchCommand(cmd, options = {}) {
   return { ok: true, status: responseStatus, body: result.body, commandId, warning: responseWarning };
 }
 
+/**
+ * Three test waypoints for the test menu: the first three planned points, or a
+ * small triangle (about 2 m) next to the robot. Null if neither is available.
+ */
 function buildSampleWaypointSet() {
   if (Array.isArray(state.lastPath) && state.lastPath.length >= 3) {
     return state.lastPath.slice(0, Math.min(3, state.lastPath.length)).map((point) => ({
@@ -3767,6 +4090,13 @@ function buildSampleWaypointSet() {
   return null;
 }
 
+/**
+ * Upload waypoints (given points, or the planned path) while the mission is
+ * CONFIGURING or PAUSED. Paths longer than LORA_WIRE.MAX_WAYPOINTS are thinned with
+ * fitWaypointsToLimit(). Uses the direct bridge, or the remote queue when only a
+ * remote base station is available (also as a fallback after a direct failure).
+ * Refuses a path with 0% salt and 0% brine.
+ */
 async function pushPathWaypoints(rawPoints = null, source = 'lora_bridge', options = {}) {
   const { allowWhenDemo = false } = options;
   const demoCheck = assertHardwareAllowed('Waypoint push', { allowWhenDemo });
@@ -3850,6 +4180,12 @@ async function pushPathWaypoints(rawPoints = null, source = 'lora_bridge', optio
   };
 }
 
+/**
+ * Start a mission (CONFIGURING -> RUNNING): checks demo lock, dispersion, GPS
+ * and that waypoints are committed (pushing the planned path first if needed), then
+ * sends AUTO and waits for its ACK. If telemetry is live it also waits up to 2.5 s
+ * for the robot to report AUTO, but only warns if it doesn't.
+ */
 async function startMissionAction(source = 'mission.start', options = {}) {
   const { allowWhenDemo = false, allowWeakGps = false } = options;
   const demoCheck = assertHardwareAllowed('Mission start', { allowWhenDemo });
@@ -3916,6 +4252,7 @@ async function startMissionAction(source = 'mission.start', options = {}) {
   return { ok: true, status: 200, mission: current, warning: autoConfirmationWarning };
 }
 
+/** Send PAUSE and mark the mission PAUSED (RUNNING only). */
 async function pauseMissionAction(reason = null, source = 'mission.pause') {
   if (currentMissionState() !== MISSION_STATE.RUNNING) {
     return { ok: false, status: 409, error: 'Mission must be RUNNING before pause' };
@@ -3930,6 +4267,7 @@ async function pauseMissionAction(reason = null, source = 'mission.pause') {
   return { ok: true, status: 200, mission: current };
 }
 
+/** Resume a PAUSED mission: same GPS and waypoint checks as start, then send AUTO. */
 async function resumeMissionAction(source = 'mission.resume', options = {}) {
   const { allowWhenDemo = false, allowWeakGps = false } = options;
   const demoCheck = assertHardwareAllowed('Mission resume', { allowWhenDemo });
@@ -3984,6 +4322,7 @@ async function resumeMissionAction(source = 'mission.resume', options = {}) {
   return { ok: true, status: 200, mission: current, warning: autoConfirmationWarning };
 }
 
+/** Finish a RUNNING mission: send PAUSE, record final coverage stats, clear waypoint state. */
 async function completeMissionAction(source = 'mission.complete') {
   if (currentMissionState() !== MISSION_STATE.RUNNING) {
     return { ok: false, status: 409, error: 'Mission must be RUNNING before complete' };
@@ -4005,6 +4344,7 @@ async function completeMissionAction(source = 'mission.complete') {
   return { ok: true, status: 200, mission: current };
 }
 
+/** Abort a RUNNING or PAUSED mission: send ESTOP, record stats, clear waypoint state. */
 async function abortMissionAction(reason = 'operator', source = 'mission.abort') {
   if (![MISSION_STATE.RUNNING, MISSION_STATE.PAUSED].includes(currentMissionState())) {
     return { ok: false, status: 409, error: 'Mission must be RUNNING or PAUSED before abort' };
@@ -4026,6 +4366,11 @@ async function abortMissionAction(reason = 'operator', source = 'mission.abort')
   return { ok: true, status: 200, mission: current };
 }
 
+/**
+ * Catalogue of the dashboard test menu: inspections, mode and drive commands,
+ * waypoint and mission tests, and spreader actuator tests. Each entry has an id, a
+ * one-letter shortcut, a group and a caution level (safe / caution / danger).
+ */
 function buildTestMenu() {
   return [
     {
@@ -4354,6 +4699,7 @@ function buildTestMenu() {
   ];
 }
 
+/** Find a test-menu entry by id or by its shortcut letter (case-insensitive). */
 function resolveTestMenuAction(actionIdOrShortcut) {
   const token = String(actionIdOrShortcut ?? '').trim();
   if (!token) return null;
@@ -4361,6 +4707,11 @@ function resolveTestMenuAction(actionIdOrShortcut) {
   return buildTestMenu().find((item) => item.id === token || String(item.shortcut ?? '').toUpperCase() === upper) ?? null;
 }
 
+/**
+ * Run one test-menu action and return {ok, actionId, result}. These stay available
+ * in demo mode so the robot can be recovered in the field; 'raw-command' sends any
+ * text the operator types.
+ */
 async function runTestMenuAction(actionId, input = {}) {
   const resolved = resolveTestMenuAction(actionId);
   if (!resolved) {
@@ -4691,6 +5042,12 @@ async function runTestMenuAction(actionId, input = {}) {
   }
 }
 
+/**
+ * Parse telemetry from the robot (posted directly or wrapped by the base station
+ * as {"last_lora": "..."}) into {robot, stateName, source} or a fault record.
+ * Accepts JSON telemetry, JSON fault notices and the compact text frames (see
+ * parseCompactTelemetryFrame). Returns null for anything it doesn't recognise.
+ */
 function parseIncomingTelemetry(payload) {
   let body = parseMaybeJson(payload) ?? {};
 
@@ -4853,6 +5210,15 @@ function parseIncomingTelemetry(payload) {
   return null;
 }
 
+/**
+ * Parse the compact text frames the STM32 sends over LoRa:
+ *   F:<fault>,<action>                                   fault notice
+ *   M:<heading>,<m1>,<m2>,<imuOk>,<gpsOk>,<loraOk>,<degraded>   manual-mode status
+ *   S:<state>,<lat>,<lon>,<heading>,<speed>,<fix>,<hdop>,<sats>  status
+ *   T:<same as S>,<m1>,<m2>[,<salt>,<brine>]                    status with motors
+ * An M frame carries no position, so it reuses the last known lat/lon (0,0 if there
+ * is none yet). Returns null for anything else.
+ */
 function parseCompactTelemetryFrame(raw) {
   if (typeof raw !== 'string') return null;
   const frame = raw.trim();
@@ -4965,6 +5331,14 @@ function parseCompactTelemetryFrame(raw) {
   return null;
 }
 
+/**
+ * Apply one parsed telemetry record. A fault notice is logged and can abort
+ * (ESTOP) or pause the mission. A status update replaces state.robot; a position that
+ * jumps more than MAX_TELEMETRY_JUMP_METERS from the last accepted one is ignored
+ * (the old position is kept). Accepted positions extend the trail and mark coverage,
+ * whether or not a mission is running or the spreader is on. Then fail-safe records
+ * that have recovered are cleared, and the demo obstacle and geofence policies run.
+ */
 async function ingestParsedTelemetry(parsed) {
   if (!parsed) {
     return { ok: false, error: 'Unsupported telemetry payload' };
@@ -5079,6 +5453,10 @@ async function ingestParsedTelemetry(parsed) {
   return { ok: true, coverage: stats };
 }
 
+/**
+ * Background poll: read the base station's latest LoRa frame and ingest it if it
+ * is new. Best effort; robots can also POST telemetry directly.
+ */
 async function pollBaseStationLoRaTelemetry() {
   try {
     const lora = await bridge.refreshStatus();
@@ -5099,6 +5477,7 @@ async function pollBaseStationLoRaTelemetry() {
   }
 }
 
+/** Send {event, payload, at} to every open WebSocket client. Returns how many received it. */
 function publish(event, payload) {
   const packet = JSON.stringify({ event, payload, at: Date.now() });
   let delivered = 0;
@@ -5113,6 +5492,7 @@ function publish(event, payload) {
   return delivered;
 }
 
+/** WebSocket client and message counters for diagnostics. */
 function buildWebSocketDiagnostics() {
   let connectedClients = 0;
   for (const client of wss.clients) {
@@ -5130,6 +5510,10 @@ function buildWebSocketDiagnostics() {
   };
 }
 
+/**
+ * Snapshot sent to a WebSocket client when it connects (and on demand): area,
+ * robot, trail, path, coverage, mission, supervision and operator state.
+ */
 function publicState() {
   return {
     baseStation: state.baseStation ?? state.remoteBaseStation,
@@ -5885,6 +6269,11 @@ app.get(API.BASE_STATION_COMMAND, requireBoard, (_req, res) => {
   });
 });
 
+/**
+ * POST handler for a base station's delivery report on a queued remote command
+ * ({commandId, status, error}). Registered under several URL spellings for
+ * compatibility with different base-station firmware versions.
+ */
 const handleBaseStationCommandAck = (req, res) => {
   const commandId = typeof req.body?.commandId === 'string' ? req.body.commandId.trim() : '';
   if (!commandId) {

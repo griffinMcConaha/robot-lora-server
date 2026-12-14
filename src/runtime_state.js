@@ -21,6 +21,10 @@ if (!fs.existsSync(DATA_DIR)) {
 
 const RUNTIME_STATE_PATH = path.join(DATA_DIR, 'runtime_state.json');
 
+/**
+ * Read data/runtime_state.json (or $ROBOT_LORA_DATA_DIR). Returns the parsed
+ * snapshot, or null when the file is missing or empty. Throws on invalid JSON.
+ */
 function loadRuntimeState() {
   // Missing or empty files are normal during first boot or after cleanup.
   if (!fs.existsSync(RUNTIME_STATE_PATH)) {
@@ -33,6 +37,10 @@ function loadRuntimeState() {
   return JSON.parse(raw);
 }
 
+/**
+ * Write the snapshot atomically (temp file + rename) and return its path.
+ * Synchronous, so it blocks the event loop briefly.
+ */
 function saveRuntimeState(snapshot) {
   // Write to a temp file first so readers never see a half-written snapshot.
   const tempPath = `${RUNTIME_STATE_PATH}.tmp`;

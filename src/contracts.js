@@ -361,6 +361,11 @@ const WP_COORD_DECIMALS = Math.max(
 );
 const WP_USE_SHORT_ALIASES = String(process.env.LORA_WP_USE_SHORT_ALIASES ?? '0') === '1';
 
+/**
+ * Format a lat/lon for a WP/WPB line: fixed decimals (LORA_WP_COORD_DECIMALS,
+ * default 5, about 1 m), trailing zeros stripped, "-0" and non-numbers sent as "0".
+ * Keeps waypoint lines short enough for the radio.
+ */
 function formatWaypointWireCoordinate(value, decimals = WP_COORD_DECIMALS) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';

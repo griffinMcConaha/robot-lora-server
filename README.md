@@ -145,6 +145,8 @@ This repo includes [`render.yaml`](render.yaml) for one-click setup.
 3. Set secret env vars:
    - `APP_API_KEY` (mobile app/operator requests)
    - `BOARD_API_KEY` (base station / bridge requests)
+
+   These have no effect until auth is re-enabled in code (see API Authentication).
 4. Keep the persistent disk mounted at `/var/data`.
 5. Deploy and use your Render URL as the app server endpoint.
 
@@ -154,11 +156,16 @@ Notes:
 
 ---
 
-## API Authentication (optional; recommended for hosted use)
+## API Authentication (currently switched off in code)
 
-If either `APP_API_KEY` or `BOARD_API_KEY` is set, API key auth is enabled.
-If neither is set, every HTTP endpoint is open. `GET /api/health` and the
-dashboard are always open.
+**In the current code, API key auth is off.** `src/server.js` sets
+`API_AUTH_ENABLED = false` and starts with empty key sets, and it does not read
+`APP_API_KEY(S)` or `BOARD_API_KEY(S)` from the environment. So every HTTP
+endpoint is open whatever those variables say, and `/api/health` reports
+`auth.enabled: false`. The rest of this section describes how the key checks
+work once they are wired back up (fill `APP_API_KEYS` / `BOARD_API_KEYS` with
+`parseKeyList(process.env...)` and set `API_AUTH_ENABLED` from whether any key
+is configured).
 
 **The WebSocket has no key check.** Any client that can reach the server can
 connect, receive live state and send `manual.drive` / `manual.command`
@@ -495,7 +502,7 @@ The harness runs the server against a local mock base station and validates fail
 
 ### Environment + key setup
 
-Required:
+Required (once auth is re-enabled in code; see API Authentication):
 - `APP_API_KEY` or `APP_API_KEYS`
 - `BOARD_API_KEY` or `BOARD_API_KEYS`
 
@@ -534,6 +541,8 @@ Acceptance criteria:
 
 ### Key rotation procedure (zero downtime)
 
+Only meaningful once auth is re-enabled in code (see API Authentication).
+
 1. Add new key to `APP_API_KEYS` / `BOARD_API_KEYS` while keeping old key.
 2. Deploy server.
 3. Update app/base-station clients to send new keys.
@@ -567,7 +576,7 @@ useful ones:
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP and WebSocket port |
 | `ROBOT_LORA_DATA_DIR` | `./data` | SQLite and runtime-state folder |
-| `APP_API_KEY(S)`, `BOARD_API_KEY(S)` | unset (auth off) | API keys, see API Authentication |
+| `APP_API_KEY(S)`, `BOARD_API_KEY(S)` | unset | API keys; not read by the current code (auth is off), see API Authentication |
 | `BASE_STATION_URL` | `http://192.168.4.1` | Base station for the direct path |
 | `GATEWAY_DIRECT_URL` (alias `MANUAL_GATEWAY_URL`) | unset | Preferred direct base station URL |
 | `BASE_STATION_CANDIDATES` | unset | Comma-separated extra base station URLs to try |

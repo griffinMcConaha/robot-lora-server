@@ -7,6 +7,7 @@
  */
 const { MISSION_STATE, FAULT_ACTION } = require('./contracts');
 
+/** Fresh operator state: manual workflow checkbox acks and operator notes. */
 function createOperatorState() {
   return {
     workflowAcks: {},
@@ -14,16 +15,25 @@ function createOperatorState() {
   };
 }
 
+/** Milliseconds since the last robot telemetry, or null if none has arrived. */
 function telemetryAgeMs(robot, now = Date.now()) {
   if (!robot?.timestampMs) return null;
   return Math.max(0, now - robot.timestampMs);
 }
 
+/** True if no telemetry has arrived or it is older than staleThresholdMs. */
 function isTelemetryStale(robot, staleThresholdMs, now = Date.now()) {
   const ageMs = telemetryAgeMs(robot, now);
   return ageMs == null ? true : ageMs > staleThresholdMs;
 }
 
+/**
+ * List of dashboard actions with enabled/reason, derived from mission state.
+ * These gates drive the UI buttons; the HTTP handlers in server.js repeat their
+ * own checks. Mission-start is enabled with a planned path even before the
+ * waypoints are committed (wpPushState 'committed' OR hasPath), because
+ * startMissionAction() pushes the staged path itself first.
+ */
 function buildAllowedActions({ missionState, wpPushState, hasCoverage, hasPath, zeroDispersionPath, gpsReady, gpsReason, demoModeEnabled, resetNeeded = false }) {
   // When telemetry is absent we keep the gate open so operators can still
   // configure the mission offline instead of locking the whole UI.
@@ -84,6 +94,11 @@ function buildAllowedActions({ missionState, wpPushState, hasCoverage, hasPath, 
   ];
 }
 
+/**
+ * Ordered list of operator alerts ({level, code, message, at?}): setup warnings
+ * first, then live safety items (GPS, stale telemetry, last fault, fail-safes).
+ * The UI shows the array as-is.
+ */
 function buildAlerts({
   missionState,
   wpPushState,
@@ -186,6 +201,11 @@ function buildAlerts({
   return alerts;
 }
 
+/**
+ * Preflight, recovery and shutdown checklists. 'derived' steps are computed
+ * from state; 'manual' steps are ticked by the operator (getWorkflowAck).
+ * Each workflow gets complete = every step checked.
+ */
 function buildOperatorWorkflows({ missionState, wpPushState, hasArea, hasPath, latestNote, lastFault, getWorkflowAck }) {
   // These workflows are intentionally derived from current state rather than
   // persisted as a separate machine, which keeps them resilient to restarts.

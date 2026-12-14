@@ -1369,6 +1369,12 @@
   </div>
 
   <script>
+        // Dashboard logic. Live state arrives over the WebSocket served by
+        // src/server.js (state.snapshot on connect, then incremental events);
+        // the test menu, controller status and command history are refreshed by
+        // polling GET /api/test-menu every 3 s. Actions go through
+        // POST /api/test-menu/run, and hold-to-drive uses the manual.drive
+        // WebSocket event (or POST /command when the socket is down).
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}`;
     let ws = null;
@@ -1383,6 +1389,8 @@
     let heldDriveAction = null;
     let heldDrivePulse = null;
     let manualDriveSeq = 0;
+        // While a drive button or arrow key is held, the drive vector is re-sent
+        // every HOLD_DRIVE_REPEAT_MS; releasing sends a stop.
     const HOLD_DRIVE_REPEAT_MS = 120;
     const DRIVE_VECTORS = {
       'drive-forward': { drive: 100, turn: 0 },
@@ -1398,6 +1406,7 @@
     window.handleDrivePress = (actionId) => handleDrivePress(actionId);
     window.handleDriveRelease = () => handleDriveRelease();
 
+        /** Next joystick sequence number (wraps, never 0) so the robot can drop out-of-order drive frames. */
     function nextManualDriveSeq() {
       manualDriveSeq = (manualDriveSeq + 1) % 2147483647;
       if (manualDriveSeq <= 0) {
@@ -1406,11 +1415,13 @@
       return manualDriveSeq;
     }
 
+        /** True if the latest snapshot says the robot is in MANUAL. */
     function isRobotInManualMode() {
       const robotState = latestTestSnapshot?.robot?.state || state?.robot?.state || null;
       return robotState === 'MANUAL';
     }
 
+        /** Send one drive/turn vector for a drive button: over the WebSocket if open, else POST /command. */
     async function sendDriveVector(actionId = 'drive-stop') {
       const vector = DRIVE_VECTORS[actionId] || DRIVE_VECTORS['drive-stop'];
       const payload = {
@@ -1446,6 +1457,7 @@
       return { ok: true, via: 'http', payload };
     }
 
+        /** Open the WebSocket and reconnect 3 s after it closes or fails. */
     function connect() {
       try {
         ws = new WebSocket(wsUrl);
@@ -1483,6 +1495,7 @@
       }
     }
 
+        /** Show Connected / Disconnected in the header. */
     function updateConnectionStatus(connected) {
       const status = document.getElementById('connectionStatus');
       if (connected) {
@@ -1494,6 +1507,7 @@
       }
     }
 
+        /** Route a WebSocket event (state.snapshot, mission/telemetry/area/path updates, commands, faults) to the display. */
     function handleEvent(message) {
       const { event, payload } = message;
 
@@ -1541,6 +1555,7 @@
       }
     }
 
+        /** Turn an id like gps_ready into Title Case words. */
     function toFriendlyLabel(value, fallback = '—') {
       if (!value) return fallback;
       return String(value)
@@ -1549,6 +1564,7 @@
         .replace(/\b\w/g, (char) => char.toUpperCase());
     }
 
+        /** Operator-friendly label for a mission state. */
     function formatMissionStateLabel(value, fallback = '—') {
       switch (String(value || '').toUpperCase()) {
         case 'IDLE':
@@ -1572,6 +1588,7 @@
       }
     }
 
+        /** Operator-friendly label for a robot state. */
     function formatRobotStateLabel(value, fallback = '—') {
       switch (String(value || '').toUpperCase()) {
         case 'IDLE':
@@ -1600,6 +1617,7 @@
       }
     }
 
+        /** Operator-friendly label for a connection state. */
     function formatConnectionStateLabel(value, fallback = '—') {
       switch (String(value || '').toLowerCase()) {
         case 'online':
@@ -1619,6 +1637,7 @@
       }
     }
 
+        /** Show the mission state and its badge. */
     function updateMissionDisplay(mission) {
       document.getElementById('missionState').textContent = formatMissionStateLabel(mission?.state, '—');
       const statusEl = document.getElementById('missionStatus');
@@ -1637,6 +1656,7 @@
       statusEl.innerHTML = statusHtml || '—';
     }
 
+        /** Show the robot's position and how long ago it reported. */
     function updateRobotDisplay(robot) {
       if (robot && typeof robot.lat === 'number' && typeof robot.lon === 'number') {
         document.getElementById('robotLat').textContent = robot.lat.toFixed(6);
@@ -1649,6 +1669,7 @@
       updateControllerStatus();
     }
 
+        /** Show covered cells and the coverage progress bar. */
     function updateCoverageDisplay(stats) {
       if (!stats) return;
       const total = Number(stats.insideCount || 0);
@@ -1659,6 +1680,7 @@
       document.getElementById('coveragePercent').textContent = `${percent}%`;
     }
 
+        /** Show battery, motor current and temperature when the raw telemetry includes them. */
     function updateTelemetryDisplay(raw) {
       if (raw?.battery?.voltage !== undefined) {
         document.getElementById('batteryVoltage').textContent = `${Number(raw.battery.voltage).toFixed(1)}V`;
@@ -1671,6 +1693,7 @@
       }
     }
 
+        /** Add a line to the on-page event log (keeps the newest 50). */
     function addLogEntry(category, message, type = 'log') {
       const now = new Date().toLocaleTimeString();
       logEntries.unshift({ time: now, category, message, type });
@@ -1680,6 +1703,7 @@
       renderLog();
     }
 
+        /** Fetch /api/test-menu (actions plus a status snapshot) and redraw the panels that use it. */
     async function loadTestMenu() {
       try {
         const response = await fetch('/api/test-menu');
@@ -1699,6 +1723,7 @@
       }
     }
 
+        /** Draw the recent command list with each command's transport stage. */
     function renderCommandHistory() {
       const container = document.getElementById('commandHistory');
       const entries = Array.isArray(latestTestSnapshot?.commandHistory)
@@ -1733,6 +1758,7 @@
       }).join('');
     }
 
+        /** Draw the test-menu buttons grouped by section. */
     function renderTestMenu() {
       const container = document.getElementById('testMenu');
       if (!Array.isArray(testMenu) || testMenu.length === 0) {
@@ -1774,6 +1800,7 @@
       renderTestInputs();
     }
 
+        /** Draw the keyboard shortcut list. */
     function renderShortcutHelp() {
       const container = document.getElementById('shortcutHelp');
       if (!Array.isArray(testMenu) || testMenu.length === 0) {
@@ -1801,6 +1828,7 @@
       `).join('');
     }
 
+        /** Draw the mission buttons (commit path, start, pause, resume, complete, abort). */
     function renderMissionActions() {
       const actions = [
         { id: 'commit-current-path', label: 'Commit Path' },
@@ -1816,6 +1844,7 @@
       updateMissionActionStates();
     }
 
+        /** Draw the status panel: link, GPS, mission and robot details from the latest snapshot. */
     function renderTestMonitor() {
       const container = document.getElementById('testMonitor');
       const lora = latestTestSnapshot?.lora?.baseStation || {};
@@ -1884,6 +1913,7 @@
       renderControllerAlerts();
     }
 
+        /** Refresh the controller summary (mission, robot, link, GPS, backend) and enable or disable buttons. */
     function updateControllerStatus() {
       const missionState = latestTestSnapshot?.mission?.state || latestTestSnapshot?.connectivity?.overall?.missionState || state?.mission?.state || '—';
       const robotState = latestTestSnapshot?.robot?.state || latestTestSnapshot?.connectivity?.robot?.robotState || state?.robot?.state || '—';
@@ -1924,6 +1954,7 @@
       updateMissionActionStates();
     }
 
+        /** Draw the top banner with the most important current state or alert. */
     function renderControllerBanner() {
       const banner = document.getElementById('controllerBanner');
       if (!banner) return;
@@ -1984,6 +2015,7 @@
       banner.textContent = 'Directional drive will switch the robot into manual mode before sending motion.';
     }
 
+        /** List the server's active alerts. */
     function renderControllerAlerts() {
       const alerts = Array.isArray(latestTestSnapshot?.alerts) ? latestTestSnapshot.alerts : [];
       const container = document.getElementById('controllerAlerts');
@@ -1998,11 +2030,13 @@
       }).join('');
     }
 
+        /** Look up a server-side allowed-action gate by id. */
     function getAllowedAction(actionId) {
       const actions = Array.isArray(latestTestSnapshot?.allowedActions) ? latestTestSnapshot.allowedActions : [];
       return actions.find((action) => action.id === actionId) || null;
     }
 
+        /** Enable or disable mission buttons from the server's allowed-action gates. */
     function updateMissionActionStates() {
       const map = {
         'commit-current-path': 'push-waypoints',
@@ -2022,11 +2056,13 @@
       });
     }
 
+        /** Show the input form for a test action that needs a value. */
     function showTestInputs(actionId) {
       selectedInputTestId = actionId;
       renderTestInputs();
     }
 
+        /** Draw the input form for the selected test action. */
     function renderTestInputs() {
       const test = testMenu.find(item => item.id === selectedInputTestId && item.needsInput);
       const container = document.getElementById('testInputs');
@@ -2047,6 +2083,7 @@
       `;
     }
 
+        /** Format a result value for display (pretty-prints JSON strings). */
     function formatResultValue(value) {
       if (value === null || value === undefined) return null;
       if (typeof value === 'string') {
@@ -2079,6 +2116,7 @@
       return null;
     }
 
+        /** One-line summary of a test action's result. */
     function summarizeTestPayload(actionId, payload) {
       if (!payload || typeof payload !== 'object') {
         return `${actionId}: Completed`;
@@ -2118,6 +2156,7 @@
       return `${actionId}: ${formatted || (payload.ok ? 'Completed' : 'Failed')}`;
     }
 
+        /** Run a test-menu action and show its summary. */
     async function runTestAction(actionId) {
       const resultEl = document.getElementById('testResult');
       const test = testMenu.find(item => item.id === actionId);
@@ -2132,6 +2171,7 @@
       }
     }
 
+        /** Run an action from the controller buttons and show its summary. */
     async function runControllerAction(actionId) {
       const resultEl = document.getElementById('testResult');
       const test = testMenu.find(item => item.id === actionId);
@@ -2144,12 +2184,14 @@
       }
     }
 
+        /** Run a test action using the value typed in its input form. */
     async function runInputBackedTest(actionId, fieldName) {
       const inputEl = document.getElementById('testInputField');
       const value = inputEl ? inputEl.value : '';
       await runTestActionWithPayload(actionId, { [fieldName]: value });
     }
 
+        /** POST /api/test-menu/run with the action id and any extra fields, then refresh the menu. */
     async function runTestActionWithPayload(actionId, extraPayload, updateResultPane = true, recordHistory = true) {
       const resultEl = document.getElementById('testResult');
       const test = testMenu.find(item => item.id === actionId);
@@ -2186,6 +2228,7 @@
       }
     }
 
+        /** Remember a test run for the history list and Repeat Last. */
     function recordTestRun(actionId, extraPayload, payload, test) {
       const entry = {
         at: new Date().toLocaleTimeString(),
@@ -2202,6 +2245,7 @@
       renderTestHistory();
     }
 
+        /** Draw the list of recent test runs. */
     function renderTestHistory() {
       const container = document.getElementById('testHistory');
       if (!Array.isArray(testHistory) || testHistory.length === 0) {
@@ -2223,6 +2267,7 @@
       runTestActionWithPayload(entry.actionId, entry.payload || null, true);
     };
 
+        /** Re-run the last test with the same inputs. */
     function repeatLastTest() {
       if (!lastTestRun) {
         document.getElementById('testResult').textContent = 'No previous test to repeat yet.';
@@ -2231,6 +2276,10 @@
       runTestActionWithPayload(lastTestRun.actionId, lastTestRun.payload || null, true);
     }
 
+        /**
+         * Start hold-to-drive: switch the robot to MANUAL first if needed, send the
+         * vector, then keep re-sending it every HOLD_DRIVE_REPEAT_MS until released.
+         */
     async function handleDrivePress(actionId) {
       if (heldDriveAction === actionId) {
         return;
@@ -2265,6 +2314,7 @@
       }, HOLD_DRIVE_REPEAT_MS);
     }
 
+        /** Stop hold-to-drive and, by default, send a stop vector. */
     function handleDriveRelease(sendStop = true) {
       if (heldDrivePulse) {
         window.clearInterval(heldDrivePulse);
@@ -2282,6 +2332,8 @@
       }
     }
 
+        // Keyboard: arrow keys hold-to-drive, space stops, letters run the
+        // test-menu action with that shortcut (ignored while typing in a field).
     document.addEventListener('keydown', (event) => {
       const target = event.target;
       const isTypingTarget = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
@@ -2339,6 +2391,7 @@
       }
     });
 
+        /** Draw the event log. */
     function renderLog() {
       const logEl = document.getElementById('eventLog');
       if (logEntries.length === 0) {
