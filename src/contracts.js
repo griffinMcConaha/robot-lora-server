@@ -152,12 +152,14 @@ const FAULT_ACTION = Object.freeze({
 });
 
 // ---------------------------------------------------------------------------
-// 5. DISPERSION COMMANDS  (STM32 UART4 → SB ESP32, 9600 baud)
+// 5. DISPERSION COMMANDS  (STM32 UART4 → SB ESP32, 230400 baud 8N1)
 //
 //   PCT:<pct>                   — same % for both salt and brine
 //   SALT:<pct>,BRINE:<pct>      — independent targets
 //   TEST SALT <pct>             — bench-test salt pump only
 //   TEST BRINE <pct>            — bench-test brine pump only
+//   The SB ESP32 also accepts STARTUP_CHECK, STARTUP_BYPASS and
+//   AGITATOR/THROWER/RELAY/VIBRATION ON|OFF; see the sb-esp32-code-DT10 README.
 // ---------------------------------------------------------------------------
 /** @readonly */
 const DISP_CMD_PREFIX = Object.freeze({
@@ -173,7 +175,8 @@ const DISP_RESPONSE = Object.freeze({
   OK:             'STATUS:OK',
   ERR_BAD_CMD:    'STATUS:ERROR,BAD_CMD',
   ERR_OVERFLOW:   'STATUS:ERROR,OVERFLOW',
-  // FLOW:SALT:<ml_min>,BRINE:<ml_min>,RPM:<rpm>  — periodic status push
+  // Periodic status push every 150 ms:
+  // FLOW:SALT:<ml_min>,BRINE:<ml_min>,RPM:<rpm>,LPM:<l_min>,HZ:<hz>,CMD_SALT:<pct>,CMD_BRINE:<pct>
   FLOW_PREFIX:    'FLOW:',
 });
 
@@ -425,10 +428,14 @@ const ARBITRATION = Object.freeze({
 // ---------------------------------------------------------------------------
 // 14. TELEMETRY SCHEMA  (reference / documentation — not runtime-enforced)
 //
-//   Source: STM32 firmware, transmitted over UART5 (115 200 baud) every 10 s.
-//   After gateway framing + base-station passthrough the server receives either
-//   JSON or a compact tagged ASCII frame via POST /api/telemetry or the base
-//   station's last_lora relay.
+//   Source: STM32 firmware over UART5 (921600 baud). The current firmware
+//   sends only the compact tagged ASCII frames listed at the end of this block:
+//   T: about every 650 ms outside MANUAL, M: in MANUAL (on change, at least
+//   every 1.2 s), and S: as a heartbeat in console test mode. It never sends
+//   F: frames today. The JSON shape below is what the server also accepts on
+//   POST /api/telemetry (for example from tools or older firmware).
+//   Frames reach the server via the base station's last_lora relay or
+//   POST /api/telemetry.
 //
 //   {
 //     "state":   <ROBOT_STATE>,
@@ -448,6 +455,7 @@ const ARBITRATION = Object.freeze({
 //
 //   Compact tagged ASCII forms accepted by the server:
 //     S:<STATE>,<LAT>,<LON>,<HEAD>,<SPEED>,<FIX>,<HDOP>,<SAT>
+//       (the STM32 fills HEAD, FIX, HDOP and SAT with 0 placeholders here)
 //     T:<STATE>,<LAT>,<LON>,<HEAD>,<SPEED>,<FIX>,<HDOP>,<SAT>,<M1>,<M2>[,<SALT>,<BRINE>]
 //     M:<HEAD>,<M1>,<M2>,<IMU_OK>,<GPS_OK>,<LORA_OK>,<DEGRADED>
 //     F:<FAULT_CODE>,<FAULT_ACTION>
