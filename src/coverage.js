@@ -7,19 +7,28 @@
  */
 const { latLonToLocal, localToLatLon, pointInPolygon } = require('./geo');
 
+/** Length of a 2-D vector. */
 function magnitude(vector) {
   return Math.hypot(vector.x, vector.y);
 }
 
+/** Unit vector in the same direction (a zero vector is returned unchanged). */
 function normalize(vector) {
   const length = magnitude(vector) || 1;
   return { x: vector.x / length, y: vector.y / length };
 }
 
+/** 2-D dot product. */
 function dot(a, b) {
   return a.x * b.x + a.y * b.y;
 }
 
+/**
+ * Pick a grid frame aligned to the boundary: U along the first edge, V
+ * perpendicular to it pointing into the polygon. Returns the axes, the polygon
+ * projected into that frame and its bounding box. With fewer than 3 points it
+ * falls back to plain east/north axes and a zero-size box.
+ */
 function resolveCoverageFrame(localPolygon) {
   if (localPolygon.length < 3) {
     return {
@@ -81,6 +90,7 @@ function resolveCoverageFrame(localPolygon) {
   };
 }
 
+/** Local east/north metres -> grid frame (U, V) metres. */
 function localToFrame(localPoint, map) {
   return {
     x: dot(localPoint, map.axisU),
@@ -88,6 +98,7 @@ function localToFrame(localPoint, map) {
   };
 }
 
+/** Grid frame (U, V) metres -> local east/north metres. */
 function frameToLocal(framePoint, map) {
   return {
     x: framePoint.x * map.axisU.x + framePoint.y * map.axisV.x,
@@ -95,6 +106,12 @@ function frameToLocal(framePoint, map) {
   };
 }
 
+/**
+ * Build the coverage grid for a boundary polygon ([{lat, lon}, ...]).
+ * The origin is the first boundary point; cells are cellSizeM squares in the
+ * boundary-aligned frame, and a cell is 'inside' if its centre is inside the
+ * polygon. Each cell tracks covered/hits/lastSeenMs for coverage accounting.
+ */
 function buildCoverageMap(boundaryLatLon, cellSizeM = 2.0) {
   const origin = {
     lat: boundaryLatLon[0].lat,
@@ -145,6 +162,7 @@ function buildCoverageMap(boundaryLatLon, cellSizeM = 2.0) {
   };
 }
 
+/** {lat, lon} -> {row, col}. May be outside the grid; check withinGrid(). */
 function worldToGrid(map, pointLatLon) {
   const local = latLonToLocal(pointLatLon, map.origin);
   const framePoint = localToFrame(local, map);
@@ -153,6 +171,7 @@ function worldToGrid(map, pointLatLon) {
   return { row, col };
 }
 
+/** Centre of a grid cell as {lat, lon}. */
 function gridToWorld(map, row, col) {
   const framePoint = {
     x: map.minX + (col + 0.5) * map.cellSizeM,
@@ -162,6 +181,7 @@ function gridToWorld(map, row, col) {
   return localToLatLon(local, map.origin);
 }
 
+/** The four corners of a grid cell as [{lat, lon}] (for drawing on the map). */
 function gridCellPolygon(map, row, col) {
   const x0 = map.minX + col * map.cellSizeM;
   const y0 = map.minY + row * map.cellSizeM;
@@ -176,10 +196,16 @@ function gridCellPolygon(map, row, col) {
   ];
 }
 
+/** True if row/col index a cell of the grid. */
 function withinGrid(map, row, col) {
   return row >= 0 && row < map.height && col >= 0 && col < map.width;
 }
 
+/**
+ * Mark inside cells within radiusM of a robot position as covered (called
+ * for each telemetry fix). Distance is measured between cell indices, so the
+ * footprint is a circle of whole cells around the robot's cell.
+ */
 function markCoverage(map, pointLatLon, radiusM = 1.5, timestampMs = Date.now()) {
   const center = worldToGrid(map, pointLatLon);
   const radiusCells = Math.max(0, Math.ceil(radiusM / map.cellSizeM));
@@ -205,6 +231,10 @@ function markCoverage(map, pointLatLon, radiusM = 1.5, timestampMs = Date.now())
   }
 }
 
+/**
+ * Count inside and covered cells. coveragePercent and coveredPct are the same
+ * value (both names are used by callers).
+ */
 function coverageStats(map) {
   let insideCount = 0;
   let coveredCount = 0;

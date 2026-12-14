@@ -24,16 +24,19 @@ const BACKUP_DIR = process.env.SQLITE_BACKUP_DIR
   ? path.resolve(process.env.SQLITE_BACKUP_DIR)
   : path.join(DATA_DIR, 'backups');
 
+/** Filesystem-safe timestamp for backup file names. */
 function timestampTag() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
+/** Throw if filePath does not exist. */
 function ensurePathExists(filePath) {
   if (!fs.existsSync(filePath)) {
     throw new Error(`File not found: ${filePath}`);
   }
 }
 
+/** Row count of a table, opening the database read-only. */
 function countRows(databasePath, tableName) {
   const db = new Database(databasePath, { readonly: true });
   try {
@@ -44,6 +47,10 @@ function countRows(databasePath, tableName) {
   }
 }
 
+/**
+ * Back up the live SQLite database (after a WAL checkpoint), copy the backup to a
+ * restore file, and check that the missions and events row counts match.
+ */
 async function main() {
   ensurePathExists(DB_PATH);
   fs.mkdirSync(BACKUP_DIR, { recursive: true });

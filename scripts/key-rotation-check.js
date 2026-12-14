@@ -25,6 +25,7 @@ if (!NEW_APP_KEY) {
   process.exit(1);
 }
 
+/** GET a server path with an optional x-api-key; returns {status, body}. */
 async function call(path, key) {
   const headers = key ? { 'x-api-key': key } : {};
   const response = await fetch(`${BASE_URL}${path}`, { headers });
@@ -37,12 +38,14 @@ async function call(path, key) {
   return { status: response.status, body };
 }
 
+/** Throw with message when condition is false. */
 function assert(condition, message) {
   if (!condition) {
     throw new Error(message);
   }
 }
 
+/** Check that a key is accepted by /api/metrics and that /api/health answers. */
 async function verifyKeyWorks(label, key) {
   // Metrics is a strict auth check, while health also proves the backend is
   // reachable enough to answer real requests after the rotation.
@@ -60,11 +63,16 @@ async function verifyKeyWorks(label, key) {
   };
 }
 
+/** Check that a retired key now gets 401 from /api/metrics. */
 async function verifyOldRevoked(label, key) {
   const metrics = await call('/api/metrics', key);
   assert(metrics.status === 401, `${label} key expected revoked but got status ${metrics.status}`);
 }
 
+/**
+ * Run the checks for the new key and, if given, the old one. Note: while auth is
+ * switched off in src/server.js, every key is accepted, so --expect-old-revoked fails.
+ */
 async function main() {
   console.log('Running key rotation validation...');
 

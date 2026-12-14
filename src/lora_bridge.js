@@ -12,11 +12,19 @@
  *                       Push a full waypoint set to the STM32 using the
  *                       LORA_WIRE text protocol:
  *                         WPCLEAR
- *                         WP:0:<lat>,<lon>,<salt>,<brine>
+ *                         WPB:<start>:<lat>,<lon>,<salt>,<brine>[;...]
  *                         …
  *                         WPLOAD:<n>
- *                       Each line is sent sequentially with a small delay so
- *                       the gateway/base-station queue does not overflow.
+ *                       Waypoints go out in WPB batches (up to
+ *                       LORA_WP_BATCH_SIZE points, LORA_WP_BATCH_MAX_CHARS
+ *                       characters). Each line is sent sequentially with a
+ *                       small delay so the gateway/base-station queue does not
+ *                       overflow, and the bridge waits for the matching ACK
+ *                       after each one (see _waitForAck for what happens when
+ *                       no ACK arrives).
+ *                       Note: the STM32 radio parser in the firmware repo
+ *                       accepts WP:<i>:... lines, not WPB; see that repo's
+ *                       docs/PROTOCOLS.md.
  *
  * 3. getStatus()        Return a status snapshot for GET /api/lora/status.
  *
@@ -130,10 +138,16 @@ let _baseStationSnapshot = {
   attemptedUrls: [],
 };
 
+/** Trim a base-station URL and drop a trailing slash so URLs compare equal. */
 function _normalizeBaseStationUrl(value) {
   return String(value ?? '').trim().replace(/\/$/, '');
 }
 
+/**
+ * Build the ordered, de-duplicated list of base-station URLs to try: env vars
+ * (GATEWAY_DIRECT_URL, MANUAL_GATEWAY_URL, BASE_STATION_URL, BASE_STATION_CANDIDATES)
+ * first, then built-in fallbacks.
+ */
 function _buildBaseStationCandidates() {
   // Order matters: explicit env vars first, then known fallbacks and discovery-
   // friendly hostnames. Successful requests promote the chosen URL later.
@@ -158,6 +172,10 @@ function _buildBaseStationCandidates() {
   return Array.from(new Set(normalized));
 }
 
+/**
+ * Host names (lower case) that identify the base station in mDNS results:
+ * BASE_STATION_MDNS_NAMES entries plus the built-in defaults.
+ */
 function _buildMdnsNameList() {
   const raw = [
     ...(typeof process.env.BASE_STATION_MDNS_NAMES === 'string'
@@ -178,6 +196,10 @@ function _buildMdnsNameList() {
   ));
 }
 
+/**
+ * Read the last base-station URL that worked from data/base_station.json.
+ * Falls back to DEFAULT_BASE_STATION_URL when the file is missing or unreadable.
+ */
 function _loadPreferredBaseStationUrl() {
   try {
     if (!fs.existsSync(BASE_STATION_PERSIST_PATH)) {
@@ -191,6 +213,7 @@ function _loadPreferredBaseStationUrl() {
   }
 }
 
+/** Persist the working base-station URL so a restart tries it first. Best effort; errors are ignored. */
 function _savePreferredBaseStationUrl(url) {
   try {
     fs.writeFileSync(
@@ -203,6 +226,7 @@ function _savePreferredBaseStationUrl(url) {
   }
 }
 
+/** Make url the preferred base station (in memory, in the status snapshot and on disk) if it changed. */
 function _setSelectedBaseStationUrl(url) {
   const normalized = _normalizeBaseStationUrl(url);
   if (!normalized || normalized === _selectedBaseStationUrl) {
@@ -216,6 +240,7 @@ function _setSelectedBaseStationUrl(url) {
   _savePreferredBaseStationUrl(normalized);
 }
 
+/** Lower-case a host name and drop the trailing dot that mDNS names carry. */
 function _normalizeHostToken(value) {
   return String(value ?? '')
     .trim()
@@ -223,6 +248,7 @@ function _normalizeHostToken(value) {
     .replace(/\.$/, '');
 }
 
+/** True if host equals one of the mDNS names, its .local form, or a sub-name of it. */
 function _hostMatchesMdnsNames(host) {
   const normalizedHost = _normalizeHostToken(host);
   if (!normalizedHost) return false;
@@ -235,10 +261,12 @@ function _hostMatchesMdnsNames(host) {
   });
 }
 
+/** True if any of the given host strings matches an mDNS name. */
 function _matchesAnyMdnsHost(values) {
   return values.some(_hostMatchesMdnsNames);
 }
 
+/** True if an mDNS service record (host, name or address) looks like the base station. */
 function _serviceMatchesMdns(service) {
   if (!service || typeof service !== 'object') return false;
   const candidates = [
@@ -249,6 +277,10 @@ function _serviceMatchesMdns(service) {
   return _matchesAnyMdnsHost(candidates);
 }
 
+/**
+ * Turn an mDNS service record into base URLs (http/https, one per host or
+ * address; the port is added only when it isn't 80 or 443).
+ */
 function _serviceToBaseUrls(service) {
   if (!service || typeof service !== 'object') return [];
 
@@ -270,6 +302,7 @@ function _serviceToBaseUrls(service) {
   })));
 }
 
+/** Remember a discovered base-station service (keyed by its first URL) so it joins the failover list. */
 function _recordMdnsService(service) {
   if (!_serviceMatchesMdns(service)) return;
   const urls = _serviceToBaseUrls(service);
@@ -292,6 +325,7 @@ function _recordMdnsService(service) {
   };
 }
 
+/** Forget a service that mDNS reported as gone. */
 function _removeMdnsService(service) {
   const urls = _serviceToBaseUrls(service);
   for (const url of urls) {
@@ -303,6 +337,10 @@ function _removeMdnsService(service) {
   };
 }
 
+/**
+ * Start browsing for the base station over mDNS (bonjour-service), unless
+ * disabled or already running. A failure only marks mDNS unavailable in the snapshot.
+ */
 function _startMdnsDiscovery() {
   if (!BASE_STATION_MDNS_ENABLED || _bonjour || typeof Bonjour !== 'function') {
     return;
@@ -330,6 +368,10 @@ function _startMdnsDiscovery() {
   }
 }
 
+/**
+ * Base-station URLs in the order they are tried: the selected URL, mDNS
+ * discoveries, configured candidates, then the default. De-duplicated.
+ */
 function _candidateUrls() {
   // Deduplicate while preserving priority so we can fail over deterministically.
   const urls = [
@@ -344,6 +386,10 @@ function _candidateUrls() {
   return Array.from(new Set(urls));
 }
 
+/**
+ * Label how a URL was found ('mdns', 'gateway_direct', 'default' or
+ * 'configured'); sent as x-discovery-source and shown in status.
+ */
 function _discoverySourceForUrl(url) {
   if (_mdnsServices.has(url)) {
     return 'mdns';
@@ -462,6 +508,10 @@ async function _get(path, baseUrl = _selectedBaseStationUrl) {
   });
 }
 
+/**
+ * POST to each candidate base station in turn until one answers 2xx. The URL that
+ * works becomes the selected one. Returns the last result plus attemptedUrls.
+ */
 async function _postWithFailover(path, body, extraHeaders = {}) {
   const attemptedUrls = [];
   let lastResult = { ok: false, status: null, body: '', error: 'No base station candidates available' };
@@ -498,6 +548,7 @@ async function _postWithFailover(path, body, extraHeaders = {}) {
   };
 }
 
+/** GET counterpart of _postWithFailover(). */
 async function _getWithFailover(path) {
   const attemptedUrls = [];
   let lastResult = { ok: false, status: null, body: '', error: 'No base station candidates available' };
@@ -532,6 +583,11 @@ async function _getWithFailover(path) {
   };
 }
 
+/**
+ * Merge a base station GET /status payload into the cached snapshot. Accepts
+ * both snake_case and older field names; when the payload has no last_ack, an ACK
+ * is derived from last_lora. Returns the updated snapshot.
+ */
 function _applyBaseStatusSnapshot(payload, meta = {}) {
   if (!payload || typeof payload !== 'object') {
     _baseStationSnapshot = {
@@ -596,6 +652,10 @@ function _applyBaseStatusSnapshot(payload, meta = {}) {
   return _baseStationSnapshot;
 }
 
+/**
+ * Fetch GET /status from the first candidate that answers with valid JSON and
+ * cache it. When none answers, the snapshot is marked unreachable. Never throws.
+ */
 async function _readBaseStatus() {
   const attemptedUrls = [];
 
@@ -651,10 +711,16 @@ function _sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/** Coerce a frame to a trimmed string. */
 function _normalizeFrameText(text) {
   return String(text ?? '').trim();
 }
 
+/**
+ * Split a LoRa frame into {raw, wrapped, payload, ack}. Handles both the gateway
+ * wrapper "S:<seq>:M:<payload>" / "S:<seq>:E:<payload>" and a bare payload; ack
+ * is set only when the payload starts with "ACK:".
+ */
 function _unwrapAckFrame(text) {
   const raw = _normalizeFrameText(text);
   if (!raw) return null;
@@ -680,6 +746,11 @@ function _unwrapAckFrame(text) {
   };
 }
 
+/**
+ * Classify an ACK frame (gateway frame, robot state, robot command, waypoint
+ * clear/add/batch/load) and pull out the command, waypoint index/count or state.
+ * Returns null when the text is not an ACK. Exported as parseAckDetails.
+ */
 function _parseAckDetails(text) {
   const frame = _unwrapAckFrame(text);
   if (!frame?.ack) return null;
@@ -760,6 +831,10 @@ function _parseAckDetails(text) {
   return details;
 }
 
+/**
+ * The ACK the robot should send back for a command (for example AUTO ->
+ * ACK:STATE:AUTO, RESET -> ACK:STATE:PAUSE), or null when no ACK is expected.
+ */
 function _expectedAckForCommand(cmd) {
   const normalized = String(cmd ?? '').trim().toUpperCase();
 
@@ -801,6 +876,7 @@ function _expectedAckForCommand(cmd) {
   }
 }
 
+/** Read the base station's GET /last_lora frame and cache it in the snapshot. */
 async function _readLastLoRa() {
   const result = await _getWithFailover('/last_lora');
   if (!result.ok) return { ok: false, error: result.error ?? `HTTP ${result.status}` };
@@ -815,6 +891,16 @@ async function _readLastLoRa() {
   return { ok: true, frame };
 }
 
+/**
+ * Poll /status and /last_lora every ACK_POLL_MS until expectedAck shows up
+ * (and differs from baselineRaw), or a matching commandId is reported as
+ * acknowledged, or timeoutMs (ACK_WAIT_TIMEOUT_MS) passes.
+ *
+ * On timeout the result depends on ackRequired (LORA_ACK_REQUIRED, default off):
+ * when off, it still returns ok: true with source 'timeout-soft' and a warning,
+ * so a missing ACK does not fail the command or the waypoint upload. Set
+ * LORA_ACK_REQUIRED=1 to make a missing ACK a hard failure.
+ */
 async function _waitForAck(expectedAck, options = {}) {
   const {
     baselineRaw = null,
@@ -935,6 +1021,10 @@ async function _postWithRetry(path, body, extraHeaders = {}) {
   return { ok: false, status: 503, body: 'queue_full', error: 'Max queue-full retries exceeded' };
 }
 
+/**
+ * Track the bridge's health: success clears the failure count; each failure
+ * increments it, and BRIDGE_DEGRADED_FAILURE_THRESHOLD failures in a row mark it degraded.
+ */
 function _recordResult(result) {
   if (result?.ok) {
     _lastSuccessAt = new Date().toISOString();
@@ -1194,11 +1284,13 @@ function getStatus() {
   };
 }
 
+/** Re-read the base station's /status now and return getStatus(). */
 async function refreshStatus() {
   await _readBaseStatus();
   return getStatus();
 }
 
+/** Background status poll (every BASE_STATUS_REFRESH_INTERVAL_MS); skips a tick if the last poll is still running. */
 async function _refreshLoop() {
   if (_statusRefreshInFlight) return;
   _statusRefreshInFlight = true;
@@ -1260,6 +1352,10 @@ function observeCommand(cmd) {
   }
 }
 
+/**
+ * Restore bridge counters and waypoint-push state from a saved runtime snapshot
+ * (see runtime_state.js) after a server restart. Unknown or malformed fields are ignored.
+ */
 function restoreStatus(snapshot = {}) {
   if (!snapshot || typeof snapshot !== 'object') return;
 
@@ -1286,6 +1382,7 @@ function restoreStatus(snapshot = {}) {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+/** Mark the waypoint push failed and return the pushWaypoints() failure result. */
 function _wpFail(sent, error) {
   _wpPushState = ARBITRATION.WP_FAILED;
   _wpPushError = error;

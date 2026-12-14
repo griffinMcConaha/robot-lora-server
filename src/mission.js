@@ -44,6 +44,7 @@ function _assertTransition(from, to) {
   }
 }
 
+/** Call the registered onTransition listener with the public mission snapshot. */
 function _notify() {
   if (_onTransition && _mission) _onTransition(publicMission());
 }

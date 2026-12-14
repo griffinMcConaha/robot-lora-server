@@ -7,14 +7,17 @@
  */
 const { worldToGrid, gridToWorld, withinGrid } = require('./coverage');
 
+/** Map key for a grid cell. */
 function key(row, col) {
   return `${row}:${col}`;
 }
 
+/** Manhattan distance in cells (A* heuristic for a 4-connected grid). */
 function heuristic(a, b) {
   return Math.abs(a.row - b.row) + Math.abs(a.col - b.col);
 }
 
+/** The four edge-adjacent cells (no diagonals). */
 function neighbors(node) {
   return [
     { row: node.row - 1, col: node.col },
@@ -24,11 +27,17 @@ function neighbors(node) {
   ];
 }
 
+/** True if the cell exists and is inside the boundary. */
 function isWalkable(map, row, col) {
   if (!withinGrid(map, row, col)) return false;
   return map.cells[row][col].inside;
 }
 
+/**
+ * Nearest inside cell to (fromRow, fromCol), searching square rings outward.
+ * Used to snap GPS or clicked points that land just outside the boundary.
+ * Returns null if the grid has no inside cell.
+ */
 function nearestWalkable(map, fromRow, fromCol) {
   if (isWalkable(map, fromRow, fromCol)) {
     return { row: fromRow, col: fromCol };
@@ -56,6 +65,7 @@ function nearestWalkable(map, fromRow, fromCol) {
   return null;
 }
 
+/** Walk the A* cameFrom links back to the start; returns cells start -> goal. */
 function reconstructPath(cameFrom, current) {
   const result = [current];
   let cursor = current;
@@ -66,6 +76,10 @@ function reconstructPath(cameFrom, current) {
   return result.reverse();
 }
 
+/**
+ * A* over inside cells, 4-connected, unit cost. Returns the cell list or null.
+ * Uses a re-sorted array as the open list, which is fine for these small grids.
+ */
 function findGridPath(map, start, goal) {
   const open = [start];
   const openSet = new Set([key(start.row, start.col)]);
@@ -106,6 +120,7 @@ function findGridPath(map, start, goal) {
   return null;
 }
 
+/** Split a sorted list of indices into runs of consecutive values [{start, end}]. */
 function splitContiguous(cols) {
   if (!cols.length) return [];
 
@@ -128,6 +143,7 @@ function splitContiguous(cols) {
   return runs;
 }
 
+/** Bearing in degrees (0 = north, clockwise) from one {lat, lon} to another (flat-earth). */
 function headingDeg(from, to) {
   const avgLatRad = ((from.lat + to.lat) * Math.PI) / 360;
   const dNorth = to.lat - from.lat;
@@ -136,6 +152,7 @@ function headingDeg(from, to) {
   return (angle + 360) % 360;
 }
 
+/** Great-circle distance in metres between two {lat, lon} points. */
 function haversineDistanceMeters(a, b) {
   const earthRadiusM = 6371000;
   const lat1 = a.lat * (Math.PI / 180);
@@ -149,11 +166,17 @@ function haversineDistanceMeters(a, b) {
   return earthRadiusM * c;
 }
 
+/** Normalise a heading to 0-360 and round to the nearest 5 degrees. */
 function quantizeHeadingDeg(value) {
   const normalized = ((Number(value) % 360) + 360) % 360;
   return Math.round(normalized / 5) * 5;
 }
 
+/**
+ * Direction arrows for drawing a path: one every spacingM metres of travel
+ * (default 8 m), skipping any closer than minArrowSeparationM to an earlier one.
+ * Returns [{lat, lon, headingDeg}]; at least one arrow for a path of 2+ points.
+ */
 function buildCoverageArrows(points = [], options = {}) {
   if (!Array.isArray(points) || points.length < 2) return [];
 
@@ -230,6 +253,7 @@ function buildCoverageArrows(points = [], options = {}) {
   return arrows;
 }
 
+/** Add headingDeg (towards the next point, null on the last) to each point. */
 function withHeadings(points) {
   return points.map((point, index) => {
     const next = points[index + 1] ?? null;
@@ -240,6 +264,12 @@ function withHeadings(points) {
   });
 }
 
+/**
+ * Reduce a route to at most maxWaypoints by keeping evenly spaced points by
+ * index (always the first and last). The robot drives straight between the kept
+ * points, so a long lawn-mower route reduced this way can cut across lanes or
+ * corners of the boundary; check the plotted path after reduction.
+ */
 function fitWaypointsToLimit(points = [], maxWaypoints = Infinity) {
   if (!Array.isArray(points)) return [];
 
@@ -263,6 +293,10 @@ function fitWaypointsToLimit(points = [], maxWaypoints = Infinity) {
   return fitted;
 }
 
+/**
+ * Point-to-point path: snap start and goal to the nearest inside cells, run A*
+ * and return {ok, reason, points} with cell centres and headings.
+ */
 function findPath(map, startLatLon, goalLatLon) {
   let start = worldToGrid(map, startLatLon);
   let goal = worldToGrid(map, goalLatLon);
@@ -296,6 +330,15 @@ function findPath(map, startLatLon, goalLatLon) {
   return { ok: false, reason: 'No path found', points: [] };
 }
 
+/**
+ * Lawn-mower (boustrophedon) coverage path over the inside cells.
+ * Options: swathWidthM (lane spacing, default one cell), startLatLon/goalLatLon
+ * (pick which corner to start from and which way to sweep), sweepDirection
+ * ('auto' | 'lefttoright' | 'righttoleft'), preferMinTurns (sweep along the
+ * longer side). Lanes are split into contiguous runs, each run is driven in
+ * alternating directions, and runs are joined with A* connectors.
+ * Returns {ok, reason, points, meta}.
+ */
 function findCoveragePath(map, options = {}) {
   const swathWidthM = Number.isFinite(Number(options.swathWidthM)) && Number(options.swathWidthM) > 0
     ? Number(options.swathWidthM)

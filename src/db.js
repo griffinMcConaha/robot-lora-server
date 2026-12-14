@@ -295,6 +295,7 @@ function _parseMissionRow(row) {
   };
 }
 
+/** Turn an events row's JSON payload column back into an object. */
 function _parseEventRow(row) {
   return {
     ...row,

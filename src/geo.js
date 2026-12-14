@@ -5,18 +5,25 @@
  * intentionally use simple meter-per-degree approximations because the robot
  * operates inside small work envelopes, not across long geodesic distances.
  */
+/** Degrees to radians. */
 function degToRad(value) {
   return (value * Math.PI) / 180;
 }
 
+/** Metres per degree of latitude (constant approximation, 111,320 m). */
 function metersPerDegLat() {
   return 111_320;
 }
 
+/** Metres per degree of longitude at the given latitude (shrinks with cos(lat)). */
 function metersPerDegLon(latDeg) {
   return 111_320 * Math.cos(degToRad(latDeg));
 }
 
+/**
+ * Convert {lat, lon} to flat local metres {x: east, y: north} relative to origin.
+ * Accurate to well under a metre over the few hundred metres the robot covers.
+ */
 function latLonToLocal(point, origin) {
   // Treat the chosen origin as a temporary tangent-plane anchor.
   const mx = (point.lon - origin.lon) * metersPerDegLon(origin.lat);
@@ -24,6 +31,7 @@ function latLonToLocal(point, origin) {
   return { x: mx, y: my };
 }
 
+/** Inverse of latLonToLocal(): local metres {x, y} back to {lat, lon}. */
 function localToLatLon(localPoint, origin) {
   return {
     lat: origin.lat + localPoint.y / metersPerDegLat(),
@@ -31,6 +39,10 @@ function localToLatLon(localPoint, origin) {
   };
 }
 
+/**
+ * Ray-casting test: true if point {x, y} is inside polygon (array of {x, y}).
+ * Works in any planar frame; points exactly on an edge may go either way.
+ */
 function pointInPolygon(point, polygon) {
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
